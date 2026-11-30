@@ -6,6 +6,9 @@
 
 from app.match3.state import Profile, Resources, Rules, ShiftId
 
+PLAN_BONUS = 5
+TRIPLED_BONUS = 3 * PLAN_BONUS
+
 RULES: dict[ShiftId, Rules] = {
     "sawmill": Rules(
         shiftId="sawmill",
@@ -14,7 +17,7 @@ RULES: dict[ShiftId, Rules] = {
         mainChip="log",
         chips=["log", "tree", "leaf", "acorn", "mushroom"],
         target=30,
-        bonus=10,
+        bonus=PLAN_BONUS,
         moves=24,
         charges=1,
         requiredWorkers=1,
@@ -26,7 +29,7 @@ RULES: dict[ShiftId, Rules] = {
         mainChip="wheat",
         chips=["wheat", "carrot", "apple", "sunflower", "pumpkin"],
         target=30,
-        bonus=10,
+        bonus=PLAN_BONUS,
         moves=22,
         charges=0,
         requiredWorkers=1,
@@ -38,7 +41,7 @@ RULES: dict[ShiftId, Rules] = {
         mainChip="rock",
         chips=["rock", "sand", "brick", "crystal", "clay"],
         target=30,
-        bonus=10,
+        bonus=PLAN_BONUS,
         moves=22,
         charges=0,
         requiredWorkers=1,
@@ -50,7 +53,7 @@ RULES: dict[ShiftId, Rules] = {
         mainChip="ore",
         chips=["ore", "gem", "lantern", "pickaxe", "gear"],
         target=30,
-        bonus=10,
+        bonus=PLAN_BONUS,
         moves=17,
         charges=0,
         requiredWorkers=1,
@@ -62,7 +65,7 @@ RULES: dict[ShiftId, Rules] = {
         mainChip="rock",
         chips=["rock", "brick", "sprout", "autumn"],
         target=1,
-        bonus=0,
+        bonus=PLAN_BONUS,
         moves=20,
         charges=0,
         requiredWorkers=0,

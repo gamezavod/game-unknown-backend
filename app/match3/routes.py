@@ -6,7 +6,13 @@ from sqlalchemy.orm import Session
 
 from app.config import Settings, get_settings
 from app.db import get_db
-from app.match3.questions import QUESTION_BANK, QuestionsResponse
+from app.match3.questions import (
+    QUESTION_BANK,
+    AnswerResponse,
+    QuestionAnswer,
+    QuestionsResponse,
+    ResultQuestion,
+)
 from app.match3.repository import Match3Repository
 from app.match3.service import Match3Service
 from app.match3.state import (
@@ -64,6 +70,18 @@ def save_result(
     body: ClientResultRequest, player: Player, service: Service
 ) -> FinishResponse:
     return service.save_client_result(player, body)
+
+
+@router.get("/results/{run_id}/question", response_model=ResultQuestion)
+def result_question(run_id: UUID, player: Player, service: Service) -> ResultQuestion:
+    return service.result_question(player, run_id)
+
+
+@router.post("/results/{run_id}/question", response_model=AnswerResponse)
+def answer_question(
+    run_id: UUID, body: QuestionAnswer, player: Player, service: Service
+) -> AnswerResponse:
+    return service.answer_question(player, run_id, body)
 
 
 @router.post("/runs", response_model=RunView, status_code=201)
