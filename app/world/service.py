@@ -6,7 +6,14 @@ from sqlalchemy import select
 from app.config import Settings
 from app.models import Match3RunRow, WorldSave
 from app.world.generator import GENERATOR_V2, can_generate_cell, fog_preview
-from app.world.progress import advance_growth, apply_action, new_progress
+from app.world.progress import (
+    DAY_MS,
+    advance_growth,
+    apply_action,
+    flood_island,
+    new_progress,
+    protected_cells,
+)
 from app.world.repository import WorldRepository
 from app.world.schemas import ActionRequest, OpenWorld, SaveRequest, StoredSave
 from app.world.state import (
@@ -62,10 +69,9 @@ class WorldService:
             update={"serverSavedAt": row.server_saved_at, "cloudPending": False}
         )
 
-    def record(
-        self, row: WorldSave, progress: GameProgress, previous: SaveGame
-    ) -> StoredSave:
-        now = self.repo.now_ms()
+    def stage(
+        self, row: WorldSave, progress: GameProgress, previous: SaveGame, now: int
+    ) -> SaveGame:
         assert previous.serverSavedAt is not None
         stamp = max(now, int(previous.serverSavedAt) + 1)
         saved = SaveGame(
@@ -77,22 +83,44 @@ class WorldService:
         )
         row.data = saved.model_dump()
         row.server_saved_at = stamp
+        return saved
+
+    def record(
+        self, row: WorldSave, progress: GameProgress, previous: SaveGame
+    ) -> StoredSave:
+        saved = self.stage(row, progress, previous, self.repo.now_ms())
         player_id = row.player_id
         self.repo.commit()
         return wire(saved, player_id)
+
+    def resume(self, row: WorldSave, save: SaveGame) -> SaveGame:
+        """Вызывать под блокировкой строки, до действий и проверки версии снимка."""
+        now = self.repo.now_ms()
+        days = max(0, now - row.last_seen_at) // DAY_MS
+        progress = flood_island(
+            save.progress, {(q, r) for q, r in row.protected_cells}, days
+        )
+        progress = advance_growth(progress, now)
+        # Посещение обновляется и при отсутствии изменений мира. Остаток суток
+        # и пропущенные затопления не переносятся на следующий период отсутствия.
+        row.last_seen_at = max(now, row.last_seen_at)
+        if progress != save.progress:
+            return self.stage(row, progress, save, now)
+        return save
 
     def locked(self, player_id: UUID) -> tuple[WorldSave, SaveGame]:
         row = self.repo.get(player_id, lock=True)
         if row is None:
             self.repo.rollback()
             raise WorldError(404, "Сначала создайте мир")
-        return row, self.read(row)
+        return row, self.resume(row, self.read(row))
 
     def check_stamp(
         self, save: SaveGame, expected: int | float | None, player_id: UUID
     ) -> None:
         if expected != save.serverSavedAt:
-            self.repo.rollback()
+            # В том числе сохраняем затопление, обнаруженное этим запросом.
+            self.repo.commit()
             raise WorldError(
                 409,
                 "На сервере уже есть более свежее сохранение",
@@ -121,15 +149,14 @@ class WorldService:
             cloudPending=False,
             progress=progress,
         )
-        self.repo.add_if_missing(player_id, save.model_dump(), now)
+        self.repo.add_if_missing(
+            player_id, save.model_dump(), now, protected_cells(progress.world)
+        )
         # Один остров на playerId, включая одновременное создание с двух устройств.
         return self.load(player_id)
 
     def load(self, player_id: UUID) -> StoredSave:
         row, save = self.locked(player_id)
-        grown = advance_growth(save.progress, self.repo.now_ms())
-        if grown != save.progress:
-            return self.record(row, grown, save)
         self.repo.commit()
         return wire(save, player_id)
 
@@ -153,8 +180,7 @@ class WorldService:
 
     def validate_footprint(self, world: World) -> None:
         if world.generatorVersion == GENERATOR_V2 and any(
-            c.type == "water" or not can_generate_cell(world, c.key)
-            for c in world.cells
+            not can_generate_cell(world, c.key) for c in world.cells
         ):
             self.repo.rollback()
             raise WorldError(400, "Снимок содержит клетки за пределами острова")
@@ -195,6 +221,16 @@ class WorldService:
         ):
             self.repo.rollback()
             raise WorldError(400, "Снимок теряет уже открытые клетки")
+        previous_cells = {c.key: c for c in save.progress.world.cells}
+        for cell in incoming.progress.world.cells:
+            previous = previous_cells.get(cell.key)
+            if (
+                previous is not None and previous.type == "water" and cell != previous
+            ) or (
+                cell.type == "water" and (previous is None or previous.type != "water")
+            ):
+                self.repo.rollback()
+                raise WorldError(400, "Затопленные клетки изменяются только сервером")
         self.validate_footprint(incoming.progress.world)
         if incoming.progress == save.progress:
             self.repo.commit()
