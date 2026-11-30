@@ -9,7 +9,14 @@ from pydantic import ValidationError
 
 from app.config import Settings
 from app.match3 import engine
-from app.match3.config import RULES
+from app.match3.config import PLAN_BONUS, RULES, TRIPLED_BONUS
+from app.match3.questions import (
+    QUESTION_BANK,
+    AnswerResponse,
+    Question,
+    QuestionAnswer,
+    ResultQuestion,
+)
 from app.match3.repository import Match3Repository
 from app.match3.state import (
     CellPosition,
@@ -26,6 +33,7 @@ from app.match3.state import (
     PauseRequest,
     Profile,
     Reason,
+    ResourceId,
     Resources,
     Result,
     Rules,
@@ -69,7 +77,7 @@ class Context:
     profile: Profile
 
 
-Response = RunView | MoveResponse | LightningResponse | FinishResponse
+Response = RunView | MoveResponse | LightningResponse | FinishResponse | AnswerResponse
 FinishReason = Literal["goal_reached", "moves_exhausted", "early_finish"]
 
 
@@ -109,6 +117,8 @@ class Match3Service:
             run = Run.model_validate_json(json.dumps(row.data))
             if row.status != run.status or run.result and run.result.runId != row.id:
                 raise ValueError("Несогласованная смена")
+            if run.status == "active":
+                run.rules.bonus = PLAN_BONUS
             canonical = run.model_dump(mode="json")
             if row.data != canonical:
                 # Совместимость фишек не расходует ход и не меняет RNG/revision.
@@ -312,13 +322,15 @@ class Match3Service:
                 "idempotency_conflict",
                 "Idempotency-Key уже использован для другого запроса",
             )
-        cls: type[RunView] | type[FinishResponse]
+        cls: type[Response]
         if operation.startswith("move:"):
             cls = MoveResponse
         elif operation.startswith("lightning:"):
             cls = LightningResponse
         elif operation.startswith(("finish:", "client-result:")):
             cls = FinishResponse
+        elif operation.startswith("result-question:"):
+            cls = AnswerResponse
         else:
             cls = RunView
         try:
@@ -645,21 +657,15 @@ class Match3Service:
         pick_random: bool = False,
     ) -> Result:
         reached = reason == "goal_reached"
-        bonus = rules.bonus if rules.resourceId and reached else 0
-        credited = overflow = 0
+        bonus = rules.bonus if reached else 0
         dig: DigResult | None = None
-        if rules.resourceId:
-            amount = ctx.profile.stock.amount(rules.resourceId)
-            credited = min(
-                collected + bonus,
-                max(0, ctx.profile.limits.amount(rules.resourceId) - amount),
-            )
-            overflow = collected + bonus - credited
-            ctx.profile.stock.put(rules.resourceId, amount + credited)
-        else:
+        total = collected + bonus
+        if rules.resourceId is None:
             assert site_id is not None
             dig = self.dig_result(ctx.saved.progress, site_id, depth, pick_random)
             collected = int(reached)
+            total = bonus
+        credited = self.credit(ctx.profile, rules.resourceId or "food", total)
         ctx.saved.progress.completedShifts += 1
         result = Result(
             runId=run_id,
@@ -668,15 +674,100 @@ class Match3Service:
             resourceId=rules.resourceId,
             collected=collected,
             bonus=bonus,
-            total=collected + bonus,
+            total=total,
             credited=credited,
-            overflow=overflow,
+            overflow=total - credited,
             goalReached=reached,
             warehouse=self.warehouse(ctx.profile),
             dig=dig,
         )
         ctx.profile.lastResult = result
         return result
+
+    @staticmethod
+    def credit(profile: Profile, resource: ResourceId, total: int) -> int:
+        amount = profile.stock.amount(resource)
+        credited = min(total, max(0, profile.limits.amount(resource) - amount))
+        profile.stock.put(resource, amount + credited)
+        return credited
+
+    def finished_result(self, player: UUID, run_id: UUID) -> Result:
+        receipt = self.repo.receipt(player, f"client-result:{run_id}")
+        if receipt:
+            try:
+                saved = FinishResponse.model_validate_json(json.dumps(receipt.response))
+                if saved.runId != run_id or saved.playerId != player:
+                    raise ValueError("Несогласованный итог смены")
+                return saved
+            except ValueError as error:
+                raise Match3Error(
+                    422, "receipt_corrupt", "Сохранённый итог смены повреждён"
+                ) from error
+        _, run = self.read_run(player, run_id)
+        if run.result is None:
+            raise Match3Error(409, "run_active", "Сначала заверши смену")
+        return run.result
+
+    @staticmethod
+    def question_for(result: Result) -> Question:
+        cards = QUESTION_BANK[result.shiftId]
+        return cards[result.runId.int % len(cards)]
+
+    def result_question(self, player: UUID, run_id: UUID) -> ResultQuestion:
+        self.context(player)
+        card = self.question_for(self.finished_result(player, run_id))
+        receipt = self.repo.receipt(player, f"result-question:{run_id}")
+        try:
+            answer = (
+                AnswerResponse.model_validate_json(json.dumps(receipt.response))
+                if receipt
+                else None
+            )
+        except ValidationError as error:
+            raise Match3Error(
+                422, "receipt_corrupt", "Сохранённый ответ повреждён"
+            ) from error
+        self.repo.db.commit()
+        return ResultQuestion(
+            id=card.id, question=card.question, answers=card.answers, answer=answer
+        )
+
+    def answer_question(
+        self, player: UUID, run_id: UUID, body: QuestionAnswer
+    ) -> AnswerResponse:
+        ctx = self.context(player)
+        operation = f"result-question:{run_id}"
+        data = body.model_dump(mode="json")
+        cached = self.cached(player, operation, operation, data)
+        if cached:
+            assert isinstance(cached, AnswerResponse)
+            return cached
+
+        result = self.finished_result(player, run_id)
+        card = self.question_for(result)
+        if body.questionId != card.id:
+            raise Match3Error(422, "wrong_question", "Вопрос относится к другой смене")
+
+        correct = body.answerNumber == card.correctAnswerNumber
+        target_bonus = TRIPLED_BONUS if result.goalReached else PLAN_BONUS
+        extra = max(0, target_bonus - result.bonus) if correct else 0
+        credited = self.credit(ctx.profile, result.resourceId or "food", extra)
+        if credited:
+            self.persist_world(ctx)
+        assert ctx.saved.serverSavedAt is not None
+        response = AnswerResponse(
+            correct=correct,
+            correctAnswer=card.answers[card.correctAnswerNumber - 1],
+            explanation=card.explanation,
+            extraBonus=extra,
+            totalBonus=result.bonus + extra,
+            credited=credited,
+            overflow=extra - credited,
+            warehouse=self.warehouse(ctx.profile),
+            serverSavedAt=ctx.saved.serverSavedAt,
+        )
+        self.commit_response(player, operation, operation, data, response)
+        return response
 
     def finalize(
         self, ctx: Context, row: Match3RunRow, run: Run, reason: FinishReason

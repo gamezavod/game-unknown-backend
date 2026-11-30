@@ -14,7 +14,8 @@ from test_match3_engine import winning_setup
 from app.db import get_engine
 from app.match3 import engine
 from app.match3.config import RULES
-from app.match3.state import CellPosition, Profile, Run, ShiftId
+from app.match3.questions import QUESTION_BANK
+from app.match3.state import CellPosition, Profile, ResourceId, Run, ShiftId
 from app.models import Match3ProfileRow, Match3ReceiptRow, Match3RunRow
 from app.world.generator import island_layout, neighbors
 from app.world.state import decode_save
@@ -129,7 +130,7 @@ def test_match3_routes_are_public(client: TestClient) -> None:
         if path.startswith(PREFIX)
         for operation in methods.values()
     ]
-    assert len(operations) == 9
+    assert len(operations) == 11
     assert all(not operation.get("security") for operation in operations)
     assert client.get("/me").status_code == 401
 
@@ -274,7 +275,7 @@ def test_goal_bonus_and_capacity_are_credited_once(client: TestClient) -> None:
     completed = response.json()
     assert completed["status"] == "finished"
     result = completed["result"]
-    assert result["goalReached"] and result["bonus"] == 10
+    assert result["goalReached"] and result["bonus"] == 5
     assert result["credited"] == 5 and result["overflow"] == result["total"] - 5
     assert result["warehouse"]["wood"]["amount"] == 200
     finished = client.post(f"{PREFIX}/runs/{run['runId']}/finish", params=params).json()
@@ -588,7 +589,7 @@ def test_dig_resume_keeps_payment_and_finding_opens_exact_selected_target(
         client.get(PREFIX + "/state", params=params).json()["warehouse"]["food"][
             "amount"
         ]
-        == 80
+        == 85
     )
 
 
@@ -838,8 +839,8 @@ def test_client_result_is_idempotent_and_does_not_store_a_board(
     response = client.post(endpoint, params=params, json=payload)
     assert response.status_code == 200, response.text
     result = response.json()
-    assert (result["bonus"], result["credited"]) == (10, 42)
-    assert result["warehouse"]["wood"]["amount"] == 162
+    assert (result["bonus"], result["credited"]) == (5, 37)
+    assert result["warehouse"]["wood"]["amount"] == 157
     assert client.post(endpoint, params=params, json=payload).json() == result
     conflict = client.post(endpoint, params=params, json={**payload, "collected": 34})
     assert conflict.status_code == 409
@@ -848,6 +849,86 @@ def test_client_result_is_idempotent_and_does_not_store_a_board(
     assert snapshot.progress.completedShifts == 1
     with Session(get_engine()) as db:
         assert db.get(Match3RunRow, run_id) is None
+
+
+@pytest.mark.parametrize(
+    ("shift", "reached", "correct", "stock", "extra", "credited"),
+    [
+        ("sawmill", True, True, 120, 10, 10),
+        ("sawmill", False, True, 120, 5, 5),
+        ("sawmill", True, False, 120, 0, 0),
+        ("sawmill", True, True, 160, 10, 5),
+        ("dig", True, True, 80, 10, 10),
+        ("dig", False, True, 80, 5, 5),
+    ],
+)
+def test_shift_answer_credits_stock_once(
+    client: TestClient,
+    shift: ShiftId,
+    reached: bool,
+    correct: bool,
+    stock: int,
+    extra: int,
+    credited: int,
+) -> None:
+    params = player(client)
+    run_id = uuid4()
+    endpoint = f"{PREFIX}/results/{run_id}/question"
+    resource: ResourceId = "food" if shift == "dig" else "wood"
+    patch_profile(params, lambda profile: profile.stock.put(resource, stock))
+    assert client.get(endpoint, params=params).status_code == 404
+    settled = client.post(
+        PREFIX + "/results",
+        params=params,
+        json={
+            "runId": run_id.hex,
+            "shiftId": shift,
+            "movesLeft": 0,
+            "chargesLeft": 0,
+            "collected": 0 if shift == "dig" else (30 if reached else 12),
+            "digDepth": (6 if reached else 2) if shift == "dig" else 0,
+        },
+    )
+    assert settled.status_code == 200, settled.text
+    base = settled.json()
+    assert base["goalReached"] == reached
+    assert base["bonus"] == (5 if reached else 0)
+    if shift == "dig":
+        assert base["credited"] == base["bonus"]
+
+    prompt = client.get(endpoint, params=params).json()
+    assert prompt["answer"] is None and "correctAnswerNumber" not in prompt
+    assert client.get(endpoint, params=params).json() == prompt
+    card = next(card for card in QUESTION_BANK[shift] if card.id == prompt["id"])
+    wrong = card.correctAnswerNumber % 3 + 1
+    answer = card.correctAnswerNumber if correct else wrong
+    payload = {"questionId": card.id, "answerNumber": answer}
+    assert client.post(endpoint, params=player(client), json=payload).status_code == 404
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        attempts = list(
+            executor.map(
+                lambda _: client.post(endpoint, params=params, json=payload), range(2)
+            )
+        )
+    assert [attempt.status_code for attempt in attempts] == [200, 200]
+    feedback = attempts[0].json()
+    assert attempts[1].json() == feedback
+    assert feedback["correct"] == correct
+    assert feedback["extraBonus"] == extra
+    assert feedback["totalBonus"] == base["bonus"] + extra
+    assert feedback["credited"] == credited
+    assert feedback["overflow"] == extra - credited
+    assert feedback["correctAnswer"] == card.answers[card.correctAnswerNumber - 1]
+    assert feedback["explanation"] == card.explanation
+    assert client.get(endpoint, params=params).json()["answer"] == feedback
+    conflict = client.post(
+        endpoint, params=params, json={**payload, "answerNumber": answer % 3 + 1}
+    )
+    assert conflict.status_code == 409
+    final = client.get(PREFIX + "/state", params=params).json()
+    assert final["warehouse"][resource]["amount"] == stock + base["credited"] + credited
+    snapshot = decode_save(client.get("/game/progress", params=params).json()["data"])
+    assert snapshot.progress.completedShifts == 1
 
 
 def test_client_dig_preserves_depth_and_opens_random_allowed_cell(
