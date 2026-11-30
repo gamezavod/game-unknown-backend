@@ -4,6 +4,7 @@ from fastapi import FastAPI, Request, Response
 from fastapi.responses import JSONResponse
 
 from app.config import get_settings
+from app.facts.routes import router as facts_router
 from app.match3.routes import router as match3_router
 from app.match3.service import Match3Error
 from app.routes import router
@@ -18,6 +19,7 @@ def create_app() -> FastAPI:
     app.include_router(router)
     app.include_router(world_router)
     app.include_router(match3_router)
+    app.include_router(facts_router)
 
     @app.exception_handler(Match3Error)
     async def match3_error(request: Request, exc: Match3Error) -> JSONResponse:
