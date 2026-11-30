@@ -30,11 +30,21 @@ class WorldRepository:
         return int(value)
 
     def add_if_missing(
-        self, player_id: UUID, data: dict[str, object], stamp: int
+        self,
+        player_id: UUID,
+        data: dict[str, object],
+        stamp: int,
+        protected: list[list[int]],
     ) -> None:
         self.db.execute(
             insert(WorldSave)
-            .values(player_id=player_id, data=data, server_saved_at=stamp)
+            .values(
+                player_id=player_id,
+                data=data,
+                server_saved_at=stamp,
+                last_seen_at=stamp,
+                protected_cells=protected,
+            )
             .on_conflict_do_nothing(index_elements=[WorldSave.player_id])
         )
 

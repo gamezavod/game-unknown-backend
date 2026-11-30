@@ -50,6 +50,7 @@ class WorldSave(Base):
     __tablename__ = "world_saves"
     __table_args__ = (
         CheckConstraint("server_saved_at >= 0", name="ck_world_saved_at"),
+        CheckConstraint("last_seen_at >= 0", name="ck_world_last_seen_at"),
         UniqueConstraint("user_id", name="uq_world_saves_user_id"),
     )
 
@@ -59,6 +60,13 @@ class WorldSave(Base):
     )
     data: Mapped[dict[str, object]] = mapped_column(JSONB)
     server_saved_at: Mapped[int] = mapped_column(BigInteger)
+    last_seen_at: Mapped[int] = mapped_column(
+        BigInteger,
+        server_default=text("floor(extract(epoch FROM clock_timestamp()) * 1000)"),
+    )
+    protected_cells: Mapped[list[list[int]]] = mapped_column(
+        JSONB, server_default=text("'[]'::jsonb")
+    )
 
 
 class Match3ProfileRow(Base):

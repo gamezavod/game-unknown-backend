@@ -85,7 +85,7 @@ class Match3Service:
             raise Match3Error(
                 404, "world_not_found", "Сначала создайте мир через /game/session"
             )
-        saved = self.world_service.read(row)
+        saved = self.world_service.resume(row, self.world_service.read(row))
         profile = self.repo.profile(player)
         try:
             return Context(

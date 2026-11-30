@@ -179,3 +179,12 @@ resource goals, cascades, hints, lightning and excavation progress. Apply migrat
 with world updates. Existing prototype defaults are preserved; no new dependencies
 or frontend changes are included. Request/response examples, idempotency,
 concurrency and concept/prototype boundaries: [docs/match3-api.md](docs/match3-api.md).
+
+## Offline island flooding
+
+Migration `005_island_flooding` adds server-owned visit times and protected starter
+coordinates. Each full 24 hours of inactivity floods one random revealed land hex
+without a building. Game and match-3 requests resume and persist the world under
+the existing row lock; stale writes receive the flooded snapshot in a 409 response.
+Apply `uv run alembic upgrade head` before starting the API. Timing, legacy saves
+and client restoration rules: [docs/world-and-saves.md](docs/world-and-saves.md#затопление-во-время-отсутствия).
