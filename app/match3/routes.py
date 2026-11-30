@@ -1,11 +1,12 @@
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Header
+from fastapi import APIRouter, Depends, Header, Query
 from sqlalchemy.orm import Session
 
 from app.config import Settings, get_settings
 from app.db import get_db
+from app.match3.questions import QUESTION_BANK, QuestionsResponse
 from app.match3.repository import Match3Repository
 from app.match3.service import Match3Service
 from app.match3.state import (
@@ -19,6 +20,7 @@ from app.match3.state import (
     MoveResponse,
     PauseRequest,
     RunView,
+    ShiftId,
     StartRequest,
     StateResponse,
 )
@@ -43,6 +45,13 @@ Key = Annotated[
 @router.get("/state", response_model=StateResponse)
 def state(player: Player, service: Service) -> StateResponse:
     return service.state(player)
+
+
+@router.get("/questions", response_model=QuestionsResponse, summary="Вопросы смены")
+def questions(
+    shift_id: Annotated[ShiftId, Query(alias="shiftId")],
+) -> QuestionsResponse:
+    return QuestionsResponse(shiftId=shift_id, questions=QUESTION_BANK[shift_id])
 
 
 @router.post("/pause", response_model=RunView)

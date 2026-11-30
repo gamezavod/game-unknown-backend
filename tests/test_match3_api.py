@@ -129,7 +129,7 @@ def test_match3_routes_are_public(client: TestClient) -> None:
         if path.startswith(PREFIX)
         for operation in methods.values()
     ]
-    assert len(operations) == 8
+    assert len(operations) == 9
     assert all(not operation.get("security") for operation in operations)
     assert client.get("/me").status_code == 401
 
