@@ -87,6 +87,17 @@ docker compose up -d --wait --no-build
 - `GET /me`: `Authorization: Bearer <access_token>`, 200 public user fields.
 - `POST /auth/refresh`: `{ "refresh_token": "..." }`, 200 rotated pair.
 - `POST /auth/logout`: same body, 204; session access and refresh now return 401.
+- `GET /facts`: public educational facts with `topic` and `text`, 200.
+  Returns all 30 Russian-language facts in a fixed order, ten each for
+  `Мир игры` (nature, crafts and archaeology), `Математика` and `Русский язык`.
+  No token, player ID or request body is required. The catalog is stored in
+  `app/facts/data.py`; this endpoint does not access the database.
+
+Example item in the `/facts` response array:
+
+```json
+{"topic":"Русский язык","text":"Слово «топот» читается одинаково слева направо и справа налево. Такие слова называют палиндромами."}
+```
 
 `routes.py` maps HTTP to `services.py`; `repositories.py` owns database access;
 `models.py` and `schemas.py` define persistence and public validation.
