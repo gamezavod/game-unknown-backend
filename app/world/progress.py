@@ -8,10 +8,11 @@ from .generator import (
     GENERATOR_V2,
     distance,
     generate_cell,
+    generate_unopened_cell,
     generate_world,
     neighbors,
 )
-from .state import GameProgress, Position, Sapling, World
+from .state import FLOODABLE_TERRAIN, GameProgress, Position, Sapling, World
 
 DAY_MS = 24 * 60 * 60 * 1000
 
@@ -35,7 +36,7 @@ def flood_island(
         for cell in progress.world.cells
         if cell.key not in protected
         and cell.state == "visible"
-        and cell.type in ("grass", "forest", "rock", "coast")
+        and cell.type in FLOODABLE_TERRAIN
         and cell.building is None
     ]
     count = min(days, len(candidates))
@@ -45,9 +46,43 @@ def flood_island(
     result = progress.model_copy(deep=True)
     for cell in result.world.cells:
         if cell.key in flooded:
+            result.floodedCells.append(cell.model_copy())
             cell.type, cell.height = "water", 0.04
     result.saplings = [s for s in result.saplings if s.key not in flooded]
     return result
+
+
+def recover_flooded_cells(
+    progress: GameProgress, protected: set[tuple[int, int]]
+) -> GameProgress:
+    """Для старых подтоплений v2 используем рельеф из генератора острова."""
+    if progress.floodedCells or progress.world.generatorVersion != GENERATOR_V2:
+        return progress
+    recovered = []
+    for cell in progress.world.cells:
+        if cell.type != "water" or cell.key in protected:
+            continue
+        try:
+            original = generate_unopened_cell(progress.world, cell.key)
+        except ValueError:
+            continue
+        if original.type in FLOODABLE_TERRAIN:
+            recovered.append(original)
+    if not recovered:
+        return progress
+    return progress.model_copy(update={"floodedCells": recovered})
+
+
+def drain_island(progress: GameProgress, count: int) -> int:
+    selected = progress.floodedCells[:count]
+    if not selected:
+        return 0
+    originals = {cell.key: cell for cell in selected}
+    progress.world.cells = [
+        originals.get(cell.key, cell) for cell in progress.world.cells
+    ]
+    del progress.floodedCells[: len(selected)]
+    return len(selected)
 
 
 def new_progress(seed: str) -> GameProgress:

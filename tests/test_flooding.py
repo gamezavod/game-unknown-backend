@@ -7,6 +7,8 @@ from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session
 
 from app.db import get_engine
+from app.match3.questions import DRAIN_QUESTIONS, QUESTION_BANK
+from app.match3.state import ShiftId
 from app.models import WorldSave
 from app.world.generator import fog_preview, generate_cell, world_frontier
 from app.world.progress import DAY_MS, advance_growth, flood_island, new_progress
@@ -55,6 +57,11 @@ def test_flooding_selects_only_opened_unprotected_land(
     assert {c.q for c in changed} <= {0, 1, 2, 3}
     assert progress == before
     assert GameProgress.model_validate(flooded.model_dump()) == flooded
+    assert flooded.floodedCells == [
+        original
+        for cell, original in zip(flooded.world.cells, before.world.cells, strict=True)
+        if cell != original
+    ]
 
 
 def test_flooding_uses_random_sample_without_replacement(
@@ -151,6 +158,165 @@ def load(
     )
     assert response.status_code == 200, response.text
     return StoredSave.model_validate_json(response.text)
+
+
+@pytest.mark.parametrize("question_index", range(len(DRAIN_QUESTIONS)))
+def test_drainage_restores_original_cells_and_answers_once(
+    client: TestClient, clock: list[int], question_index: int
+) -> None:
+    original = expanded_world(client, count=5)
+    clock[0] += 5 * DAY_MS
+    flooded = load(client, original)
+    assert len(water_keys(flooded)) == 5
+    params = {"player_id": str(flooded.playerId)}
+    prefix = "/game/match3"
+    assert client.get(f"{prefix}/state", params=params).json()["floodedCount"] == 5
+    run_id = str(UUID(int=len(DRAIN_QUESTIONS) + question_index))
+    payload = {
+        "runId": run_id,
+        "shiftId": "sawmill",
+        "movesLeft": 17,
+        "chargesLeft": 0,
+        "collected": 0,
+        "wet": {
+            "dedicated": True,
+            "target": 6,
+            "remaining": [{"row": 2, "column": i} for i in range(4)],
+            "cleared": 2,
+        },
+    }
+    chips = ("log", "tree", "leaf", "acorn", "mushroom")
+    board = [[chips[(row + col) % len(chips)] for col in range(8)] for row in range(8)]
+    paused = client.post(
+        f"{prefix}/pause", params=params, json=payload | {"board": board}
+    )
+    assert paused.status_code == 200, paused.text
+    resumed = client.get(f"{prefix}/state", params=params).json()["activeRun"]
+    assert resumed["wet"] == payload["wet"] and resumed["movesLeft"] == 17
+    assert len(water_keys(load(client, flooded))) == 5
+
+    finish = payload | {
+        "movesLeft": 15,
+        "legacyRevision": resumed["revision"],
+        "wet": {"dedicated": True, "target": 6, "remaining": [], "cleared": 6},
+    }
+    result = client.post(f"{prefix}/results", params=params, json=finish)
+    assert result.status_code == 200, result.text
+    settled = result.json()
+    assert settled["drain"] == {
+        "dedicated": True,
+        "byClearing": 3,
+        "byPlan": 1,
+        "target": 5,
+        "remaining": 1,
+    }
+    assert settled["credited"] == 0
+    card = DRAIN_QUESTIONS[question_index]
+    assert settled["questionId"] == card.id
+    endpoint = f"{prefix}/results/{run_id}/question"
+    prompt = client.get(endpoint, params=params).json()
+    assert prompt["id"] == card.id
+    assert prompt["question"] == card.question
+    assert prompt["answers"] == list(card.answers)
+    answer = {"questionId": card.id, "answerNumber": card.correctAnswerNumber}
+    feedback = client.post(endpoint, params=params, json=answer)
+    assert feedback.status_code == 200, feedback.text
+    assert feedback.json()["explanation"] == card.explanation
+    assert (feedback.json()["drainedCells"], feedback.json()["floodedCount"]) == (1, 0)
+    assert client.post(endpoint, params=params, json=answer).json() == feedback.json()
+    assert (
+        client.post(f"{prefix}/results", params=params, json=finish).json() == settled
+    )
+    final = decode_save(load(client, flooded).data).progress
+    assert not final.floodedCells
+    assert final.world == decode_save(original.data).progress.world
+    assert final.completedShifts == 1
+
+
+def test_ordinary_shift_can_drain_one_cell_and_preserve_loot(
+    client: TestClient, clock: list[int]
+) -> None:
+    stored = expanded_world(client, count=1)
+    clock[0] += DAY_MS
+    flooded = load(client, stored)
+    params = {"player_id": str(stored.playerId)}
+    payload = {
+        "runId": str(uuid4()),
+        "shiftId": "farm",
+        "movesLeft": 21,
+        "chargesLeft": 0,
+        "collected": 3,
+        "wet": {"dedicated": False, "target": 2, "remaining": [], "cleared": 2},
+    }
+    endpoint = "/game/match3/results"
+    invalid = client.post(
+        endpoint, params=params, json=payload | {"movesLeft": 22, "collected": 0}
+    )
+    assert invalid.status_code == 422
+    response = client.post(endpoint, params=params, json=payload)
+    assert response.status_code == 200, response.text
+    result = response.json()
+    assert result["credited"] == 3 and result["warehouse"]["food"]["amount"] == 83
+    assert result["drain"] == {
+        "dedicated": False,
+        "byClearing": 1,
+        "byPlan": 0,
+        "target": 1,
+        "remaining": 0,
+    }
+    assert not water_keys(load(client, flooded))
+    prompt = client.get(f"{endpoint}/{payload['runId']}/question", params=params)
+    assert prompt.status_code == 200, prompt.text
+    assert result["questionId"] is None
+    assert prompt.json()["id"] in {card.id for card in QUESTION_BANK["farm"]}
+
+
+@pytest.mark.parametrize("shift_id", ["sawmill", "farm", "quarry", "mine", "dig"])
+def test_ordinary_shift_uses_its_question_bank_when_island_is_flooded(
+    client: TestClient,
+    clock: list[int],
+    shift_id: ShiftId,
+) -> None:
+    stored = expanded_world(client, count=1)
+    clock[0] += DAY_MS
+    flooded = load(client, stored)
+    params = {"player_id": str(flooded.playerId)}
+    cards = QUESTION_BANK[shift_id]
+    excavation_site_id = None
+    for index, card in enumerate(cards):
+        run_id = UUID(int=len(cards) + index)
+        result = client.post(
+            "/game/match3/results",
+            params=params,
+            json={
+                "runId": str(run_id),
+                "shiftId": shift_id,
+                "movesLeft": 10,
+                "chargesLeft": 0,
+                "collected": 0,
+                "excavationSiteId": excavation_site_id,
+            },
+        )
+        assert result.status_code == 200, result.text
+        settled = result.json()
+        assert settled["questionId"] is None
+        if settled["dig"]:
+            excavation_site_id = settled["dig"]["siteId"]
+        endpoint = f"/game/match3/results/{run_id}/question"
+        prompt = client.get(endpoint, params=params)
+        assert prompt.status_code == 200, prompt.text
+        assert prompt.json()["id"] == card.id
+        assert prompt.json()["question"] == card.question
+        assert prompt.json()["answers"] == list(card.answers)
+        feedback = client.post(
+            endpoint,
+            params=params,
+            json={"questionId": card.id, "answerNumber": card.correctAnswerNumber},
+        )
+        assert feedback.status_code == 200, feedback.text
+        assert feedback.json()["explanation"] == card.explanation
+        assert feedback.json()["credited"] == 5
+        assert feedback.json()["drainedCells"] == 0
 
 
 @pytest.mark.parametrize(

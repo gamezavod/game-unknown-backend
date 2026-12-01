@@ -11,6 +11,9 @@ from app.config import Settings
 from app.match3 import engine
 from app.match3.config import PLAN_BONUS, RULES, TRIPLED_BONUS
 from app.match3.questions import (
+    DRAIN_QUESTIONS,
+    DRAIN_QUESTIONS_BY_ID,
+    LEGACY_DRAIN_QUESTION,
     QUESTION_BANK,
     AnswerResponse,
     Question,
@@ -22,6 +25,7 @@ from app.match3.state import (
     CellPosition,
     ClientResultRequest,
     DigResult,
+    DrainResult,
     ExcavationView,
     FinishResponse,
     Goal,
@@ -44,6 +48,7 @@ from app.match3.state import (
     StateResponse,
     Stock,
     Warehouse,
+    WetProgress,
 )
 from app.models import Match3ProfileRow, Match3ReceiptRow, Match3RunRow, WorldSave
 from app.world.generator import (
@@ -52,6 +57,7 @@ from app.world.generator import (
     generate_cell,
     world_frontier,
 )
+from app.world.progress import drain_island
 from app.world.repository import WorldRepository
 from app.world.service import WorldService
 from app.world.state import (
@@ -117,7 +123,7 @@ class Match3Service:
             run = Run.model_validate_json(json.dumps(row.data))
             if row.status != run.status or run.result and run.result.runId != row.id:
                 raise ValueError("Несогласованная смена")
-            if run.status == "active":
+            if run.status == "active" and not (run.wet and run.wet.dedicated):
                 run.rules.bonus = PLAN_BONUS
             canonical = run.model_dump(mode="json")
             if row.data != canonical:
@@ -173,6 +179,7 @@ class Match3Service:
             result=run.result,
             clientManaged=run.clientManaged,
             excavationSiteId=run.siteId,
+            wet=run.wet,
         )
 
     def reasons(
@@ -303,6 +310,7 @@ class Match3Service:
             if active_row and active
             else None,
             lastResult=ctx.profile.lastResult,
+            floodedCount=len(ctx.saved.progress.floodedCells),
         )
         self.repo.db.commit()
         return result
@@ -655,23 +663,44 @@ class Match3Service:
         reason: FinishReason,
         *,
         pick_random: bool = False,
+        wet: WetProgress | None = None,
     ) -> Result:
         reached = reason == "goal_reached"
         bonus = rules.bonus if reached else 0
         dig: DigResult | None = None
+        drain: DrainResult | None = None
+        dedicated = bool(wet and wet.dedicated)
+        question_id = None
+        if dedicated:
+            question_id = DRAIN_QUESTIONS[run_id.int % len(DRAIN_QUESTIONS)].id
+        resource = None if dedicated else rules.resourceId
         total = collected + bonus
         if rules.resourceId is None:
             assert site_id is not None
             dig = self.dig_result(ctx.saved.progress, site_id, depth, pick_random)
             collected = int(reached)
             total = bonus
-        credited = self.credit(ctx.profile, rules.resourceId or "food", total)
+        if wet:
+            progress = ctx.saved.progress
+            target = min(5 if wet.dedicated else 1, len(progress.floodedCells))
+            by_clearing = drain_island(progress, wet.cleared // 2)
+            by_plan = drain_island(progress, int(wet.dedicated and reached))
+            drain = DrainResult(
+                dedicated=wet.dedicated,
+                byClearing=by_clearing,
+                byPlan=by_plan,
+                target=target,
+                remaining=len(progress.floodedCells),
+            )
+        credited = (
+            self.credit(ctx.profile, resource or "food", total) if not dedicated else 0
+        )
         ctx.saved.progress.completedShifts += 1
         result = Result(
             runId=run_id,
             shiftId=rules.shiftId,
             reason=reason,
-            resourceId=rules.resourceId,
+            resourceId=resource,
             collected=collected,
             bonus=bonus,
             total=total,
@@ -680,6 +709,8 @@ class Match3Service:
             goalReached=reached,
             warehouse=self.warehouse(ctx.profile),
             dig=dig,
+            drain=drain,
+            questionId=question_id,
         )
         ctx.profile.lastResult = result
         return result
@@ -710,6 +741,13 @@ class Match3Service:
 
     @staticmethod
     def question_for(result: Result) -> Question:
+        if result.questionId is not None:
+            card = DRAIN_QUESTIONS_BY_ID.get(result.questionId)
+            if card is None:
+                raise Match3Error(422, "receipt_corrupt", "Вопрос смены не найден")
+            return card
+        if result.drain and result.drain.dedicated:
+            return LEGACY_DRAIN_QUESTION
         cards = QUESTION_BANK[result.shiftId]
         return cards[result.runId.int % len(cards)]
 
@@ -749,10 +787,22 @@ class Match3Service:
             raise Match3Error(422, "wrong_question", "Вопрос относится к другой смене")
 
         correct = body.answerNumber == card.correctAnswerNumber
-        target_bonus = TRIPLED_BONUS if result.goalReached else PLAN_BONUS
-        extra = max(0, target_bonus - result.bonus) if correct else 0
-        credited = self.credit(ctx.profile, result.resourceId or "food", extra)
-        if credited:
+        drain = result.drain
+        drained = credited = extra = 0
+        flooded_count = None
+        if drain and drain.dedicated:
+            if (
+                correct
+                and drain.remaining
+                and drain.byClearing + drain.byPlan < drain.target
+            ):
+                drained = drain_island(ctx.saved.progress, 1)
+            flooded_count = len(ctx.saved.progress.floodedCells)
+        elif correct:
+            target_bonus = TRIPLED_BONUS if result.goalReached else PLAN_BONUS
+            extra = max(0, target_bonus - result.bonus)
+            credited = self.credit(ctx.profile, result.resourceId or "food", extra)
+        if credited or drained:
             self.persist_world(ctx)
         assert ctx.saved.serverSavedAt is not None
         response = AnswerResponse(
@@ -765,6 +815,8 @@ class Match3Service:
             overflow=extra - credited,
             warehouse=self.warehouse(ctx.profile),
             serverSavedAt=ctx.saved.serverSavedAt,
+            drainedCells=drained,
+            floodedCount=flooded_count,
         )
         self.commit_response(player, operation, operation, data, response)
         return response
@@ -782,6 +834,10 @@ class Match3Service:
         self, ctx: Context, player: UUID, body: ClientResultRequest
     ) -> tuple[Rules, Match3RunRow | None, Run | None, str | None, bool]:
         progress = ctx.saved.progress
+        wet = body.wet
+        dedicated = bool(wet and wet.dedicated)
+        if wet and (body.shiftId == "dig" or (dedicated and body.shiftId != "sawmill")):
+            raise Match3Error(422, "invalid_result", "Осушение недоступно в этой смене")
         active_row = self.repo.active(player)
         saved_run = None
         if body.legacyRevision is not None:
@@ -796,6 +852,15 @@ class Match3Service:
             if self.repo.run(player, body.runId):
                 raise Match3Error(409, "stale_revision", "Смена уже сохранена")
             rules, _ = self.configured_rules(ctx.profile, body.shiftId)
+            if dedicated:
+                rules = rules.model_copy(
+                    update={
+                        "moves": 18,
+                        "charges": 0,
+                        "requiredWorkers": 0,
+                        "bonus": 0,
+                    }
+                )
             reasons = self.reasons(ctx, rules, active_row)
             for unavailable in reasons:
                 if unavailable.code != "warehouse_full":
@@ -812,6 +877,7 @@ class Match3Service:
         ):
             raise Match3Error(422, "invalid_result", "Неверные ходы, заряды или добыча")
 
+        self.validate_wet_update(wet, saved_run, spent)
         site_id = None
         if body.shiftId == "dig":
             active = progress.activeExcavation
@@ -834,17 +900,46 @@ class Match3Service:
                 body.digDepth
                 or body.digStartDepth
                 or body.excavationSiteId
+                or (dedicated and body.collected)
                 or body.collected >= rules.target + 64
             ):
                 raise Match3Error(422, "invalid_result", "Неверная добыча смены")
-            reached = body.collected >= rules.target
+            reached = (
+                wet.cleared == wet.target
+                if wet and wet.dedicated
+                else body.collected >= rules.target
+            )
 
         return rules, active_row, saved_run, site_id, reached
+
+    @staticmethod
+    def validate_wet_update(
+        wet: WetProgress | None, saved_run: Run | None, spent: int
+    ) -> None:
+        previous = saved_run.wet if saved_run else None
+        if saved_run and (wet is None) != (previous is None):
+            raise Match3Error(422, "invalid_result", "Условие осушения изменилось")
+        if wet and (
+            (spent == 0 and wet.cleared != (previous.cleared if previous else 0))
+            or (
+                previous
+                and (
+                    wet.dedicated != previous.dedicated
+                    or wet.target != previous.target
+                    or not {cell.key for cell in wet.remaining}.issubset(
+                        {cell.key for cell in previous.remaining}
+                    )
+                )
+            )
+        ):
+            raise Match3Error(422, "invalid_result", "Неверный прогресс осушения")
 
     def pause_client_run(self, player: UUID, body: PauseRequest) -> RunView:
         ctx = self.context(player)
         operation = f"client-pause:{body.runId}:{body.legacyRevision}"
-        data = body.model_dump(mode="json")
+        data = body.model_dump(
+            mode="json", exclude={"wet"} if body.wet is None else None
+        )
         cached = self.cached(player, operation, operation, data)
         if cached:
             assert isinstance(cached, RunView)
@@ -873,6 +968,7 @@ class Match3Service:
             siteId=site_id,
             revision=saved_run.revision + 1 if saved_run else 1,
             clientManaged=True,
+            wet=body.wet,
         )
         if active_row is None:
             active_row = Match3RunRow(
@@ -890,7 +986,9 @@ class Match3Service:
     ) -> FinishResponse:
         ctx = self.context(player)
         operation = f"client-result:{body.runId}"
-        data = body.model_dump(mode="json")
+        data = body.model_dump(
+            mode="json", exclude={"wet"} if body.wet is None else None
+        )
         cached = self.cached(player, operation, operation, data)
         if cached:
             assert isinstance(cached, FinishResponse)
@@ -915,6 +1013,7 @@ class Match3Service:
             site_id,
             reason,
             pick_random=body.shiftId == "dig" and body.excavationSiteId is not None,
+            wet=body.wet,
         )
         if active_row and saved_run:
             saved_run.revision += 1
@@ -922,6 +1021,7 @@ class Match3Service:
             saved_run.chargesLeft = body.chargesLeft
             saved_run.collected = body.collected
             saved_run.digDepth = body.digDepth
+            saved_run.wet = body.wet
             saved_run.result = result
             saved_run.status = "finished"
             self.persist(ctx, active_row, saved_run)

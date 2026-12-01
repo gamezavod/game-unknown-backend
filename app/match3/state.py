@@ -122,6 +122,31 @@ class DigResult(Model):
     revealedCell: Position | None = None
 
 
+class WetProgress(Model):
+    dedicated: bool = False
+    target: Literal[2, 4, 6]
+    remaining: Annotated[list[CellPosition], Field(max_length=6)]
+    cleared: Annotated[int, Field(ge=0, le=6)]
+
+    @model_validator(mode="after")
+    def validate_progress(self) -> Self:
+        if (
+            (not self.dedicated and self.target != 2)
+            or self.cleared + len(self.remaining) != self.target
+            or len({cell.key for cell in self.remaining}) != len(self.remaining)
+        ):
+            raise ValueError("Неверный прогресс осушения")
+        return self
+
+
+class DrainResult(Model):
+    dedicated: bool
+    byClearing: Natural
+    byPlan: Natural
+    target: Natural
+    remaining: Natural
+
+
 class Result(Model):
     runId: UUID
     shiftId: ShiftId
@@ -135,6 +160,8 @@ class Result(Model):
     goalReached: bool
     warehouse: Warehouse
     dig: DigResult | None = None
+    drain: DrainResult | None = None
+    questionId: str | None = None
 
 
 class Profile(Model):
@@ -163,6 +190,7 @@ class Run(Model):
     result: Result | None = None
     settledAt: Timestamp | None = None
     clientManaged: bool = False
+    wet: WetProgress | None = None
 
     @model_validator(mode="after")
     def valid_run(self) -> Self:
@@ -178,6 +206,12 @@ class Run(Model):
             raise ValueError("Итог не соответствует состоянию смены")
         if self.rules.shiftId == "dig" and self.siteId is None:
             raise ValueError("Раскопка не привязана к участку")
+        if self.wet and (
+            not self.clientManaged
+            or self.rules.shiftId == "dig"
+            or (self.wet.dedicated and self.rules.shiftId != "sawmill")
+        ):
+            raise ValueError("Осушение не поддерживается в этой смене")
         return self
 
     @property
@@ -223,6 +257,7 @@ class RunView(Model):
     result: Result | None
     clientManaged: bool = False
     excavationSiteId: str | None = None
+    wet: WetProgress | None = None
 
 
 class MoveResponse(RunView):
@@ -293,6 +328,7 @@ class StateResponse(Model):
     shifts: list[ShiftView]
     activeRun: RunView | None
     lastResult: Result | None
+    floodedCount: Natural = 0
 
 
 class StartRequest(Model):
@@ -348,6 +384,7 @@ class ClientResultRequest(Model):
     digStartDepth: Annotated[int, Field(ge=0, le=6)] = 0
     excavationSiteId: str | None = None
     legacyRevision: Natural | None = None
+    wet: WetProgress | None = None
 
 
 class PauseRequest(ClientResultRequest):
