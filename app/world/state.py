@@ -18,6 +18,7 @@ SafeInt = Annotated[int, Field(ge=-(2**53 - 1), le=2**53 - 1)]
 Natural = Annotated[int, Field(ge=0, le=2**53 - 1)]
 Timestamp = Annotated[int | float, Field(ge=0)]
 Terrain = Literal["grass", "forest", "rock", "coast", "water", "river", "fog"]
+FLOODABLE_TERRAIN = ("grass", "forest", "rock", "coast")
 Building = Literal["townHall", "home", "lumbermill", "farm", "warehouse"]
 
 
@@ -101,10 +102,25 @@ class GameProgress(Model):
     activeExcavation: ActiveExcavation | None
     collection: list[CollectionItem]
     completedShifts: Natural
+    floodedCells: list[Cell] = Field(
+        default_factory=list, exclude_if=lambda cells: not cells
+    )
 
     @model_validator(mode="after")
     def validate_references(self) -> Self:
         cells = {cell.key: cell for cell in self.world.cells}
+        if len({cell.key for cell in self.floodedCells}) != len(self.floodedCells):
+            raise ValueError("Повтор подтопленных клеток")
+        for original in self.floodedCells:
+            cell = cells.get(original.key)
+            if (
+                original.type not in FLOODABLE_TERRAIN
+                or original.state != "visible"
+                or original.building is not None
+                or cell is None
+                or cell.type != "water"
+            ):
+                raise ValueError("Неверные данные о подтопленной клетке")
         if len({s.key for s in self.saplings}) != len(self.saplings):
             raise ValueError("Повтор саженцев")
         for sapling in self.saplings:

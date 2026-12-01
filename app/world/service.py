@@ -13,6 +13,7 @@ from app.world.progress import (
     flood_island,
     new_progress,
     protected_cells,
+    recover_flooded_cells,
 )
 from app.world.repository import WorldRepository
 from app.world.schemas import ActionRequest, OpenWorld, SaveRequest, StoredSave
@@ -97,8 +98,9 @@ class WorldService:
         """Вызывать под блокировкой строки, до действий и проверки версии снимка."""
         now = self.repo.now_ms()
         days = max(0, now - row.last_seen_at) // DAY_MS
+        protected = {(q, r) for q, r in row.protected_cells}
         progress = flood_island(
-            save.progress, {(q, r) for q, r in row.protected_cells}, days
+            recover_flooded_cells(save.progress, protected), protected, days
         )
         progress = advance_growth(progress, now)
         # Посещение обновляется и при отсутствии изменений мира. Остаток суток
@@ -232,6 +234,7 @@ class WorldService:
                 self.repo.rollback()
                 raise WorldError(400, "Затопленные клетки изменяются только сервером")
         self.validate_footprint(incoming.progress.world)
+        incoming.progress.floodedCells = save.progress.floodedCells
         if incoming.progress == save.progress:
             self.repo.commit()
             return wire(save, player_id)
