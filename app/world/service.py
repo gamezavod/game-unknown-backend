@@ -4,7 +4,7 @@ from pydantic import ValidationError
 from sqlalchemy import select
 
 from app.config import Settings
-from app.models import Match3RunRow, WorldSave
+from app.models import Match3ProfileRow, Match3RunRow, WorldSave
 from app.world.generator import GENERATOR_V2, can_generate_cell, fog_preview
 from app.world.progress import (
     DAY_MS,
@@ -136,6 +136,10 @@ class WorldService:
         if body.initialSave is not None:
             progress = self.decode(body.initialSave).progress
             self.validate_footprint(progress.world)
+            if any(c.structureType is not None for c in progress.world.cells):
+                raise WorldError(
+                    400, "Постройки поселения создаются серверной командой"
+                )
         else:
             try:
                 progress = new_progress(
@@ -224,8 +228,26 @@ class WorldService:
             self.repo.rollback()
             raise WorldError(400, "Снимок теряет уже открытые клетки")
         previous_cells = {c.key: c for c in save.progress.world.cells}
+        profile = self.repo.db.get(Match3ProfileRow, player_id)
+        managed = profile is not None and profile.data.get("island") is not None
         for cell in incoming.progress.world.cells:
             previous = previous_cells.get(cell.key)
+            if managed and (cell.building, cell.structureType, cell.buildingLevel) != (
+                (previous.building, previous.structureType, previous.buildingLevel)
+                if previous
+                else (None, None, None)
+            ):
+                self.repo.rollback()
+                raise WorldError(
+                    400, "Постройки поселения изменяются серверной командой"
+                )
+            if (
+                not managed
+                and cell.structureType is not None
+                and (previous is None or cell.structureType != previous.structureType)
+            ):
+                self.repo.rollback()
+                raise WorldError(400, "Тип постройки изменяется серверной командой")
             if (
                 previous is not None and previous.type == "water" and cell != previous
             ) or (
