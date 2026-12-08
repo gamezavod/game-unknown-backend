@@ -49,8 +49,12 @@ Key = Annotated[
 
 
 @router.get("/state", response_model=StateResponse)
-def state(player: Player, service: Service) -> StateResponse:
-    return service.state(player)
+def state(
+    player: Player,
+    service: Service,
+    building_id: Annotated[str | None, Query(max_length=36)] = None,
+) -> StateResponse:
+    return service.state(player, building_id)
 
 
 @router.get("/questions", response_model=QuestionsResponse, summary="Вопросы смены")
@@ -88,7 +92,7 @@ def answer_question(
 def start(
     body: StartRequest, player: Player, service: Service, key: Key = None
 ) -> RunView:
-    return service.start(player, body.shiftId, key, body.target)
+    return service.start(player, body.shiftId, key, body.target, body.buildingId)
 
 
 @router.post("/runs/{run_id}/moves", response_model=MoveResponse)

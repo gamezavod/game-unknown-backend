@@ -3,6 +3,7 @@ from uuid import UUID
 
 from pydantic import BeforeValidator, ConfigDict, Field, model_validator
 
+from app.island.state import IslandState, Metrics
 from app.world.state import CollectionItem, Model, Natural, Position, Timestamp
 
 ShiftId = Literal["sawmill", "farm", "quarry", "mine", "dig"]
@@ -68,6 +69,7 @@ class Resources(Model):
 
 class Rules(Model):
     shiftId: ShiftId
+    buildingId: str | None = Field(default=None, exclude_if=lambda value: value is None)
     title: str
     resourceId: ResourceId | None
     mainChip: ChipId
@@ -166,6 +168,9 @@ class Result(Model):
 
 class Profile(Model):
     schemaVersion: Literal[1] = 1
+    island: IslandState | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     stock: Resources
     limits: Resources
     workers: dict[ShiftId, Natural]
@@ -240,6 +245,7 @@ class CascadeStep(Model):
 
 
 class RunView(Model):
+    buildingId: str | None = Field(default=None, exclude_if=lambda value: value is None)
     playerId: UUID
     serverSavedAt: Timestamp
     runId: UUID
@@ -298,6 +304,7 @@ class MoveBreakdown(Model):
 
 class ShiftView(Model):
     shiftId: ShiftId
+    buildingId: str | None = Field(default=None, exclude_if=lambda value: value is None)
     title: str
     resourceId: ResourceId | None
     goal: Goal
@@ -329,6 +336,12 @@ class StateResponse(Model):
     activeRun: RunView | None
     lastResult: Result | None
     floodedCount: Natural = 0
+    islandMetrics: Metrics | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    statisticsUnreadDay: Natural | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
 
 class StartRequest(Model):
@@ -343,6 +356,7 @@ class StartRequest(Model):
     )
     shiftId: ShiftId
     target: Position | None = None
+    buildingId: str | None = Field(default=None, max_length=36)
 
     @model_validator(mode="after")
     def target_only_for_dig(self) -> Self:

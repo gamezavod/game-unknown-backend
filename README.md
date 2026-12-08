@@ -82,6 +82,8 @@ docker compose up -d --wait --no-build
 
 ## API and architecture
 
+Игровые контракты для новых разделов описаны в [документации поселения, технологий и статистики](docs/island-gameplay.md).
+
 - `POST /auth/register`: `{ "email": "player@example.com", "password": "..." }`, 201.
 - `POST /auth/login`: same body, 200 access/refresh JWT pair.
 - `GET /me`: `Authorization: Bearer <access_token>`, 200 public user fields.

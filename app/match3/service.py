@@ -8,6 +8,14 @@ from uuid import UUID, uuid4
 from pydantic import ValidationError
 
 from app.config import Settings
+from app.island.balance import PLANS
+from app.island.economy import (
+    accepted,
+    forest_bonus,
+    measurements,
+    preferred_building,
+    refresh_time,
+)
 from app.match3 import engine
 from app.match3.config import PLAN_BONUS, RULES, TRIPLED_BONUS
 from app.match3.questions import (
@@ -102,12 +110,16 @@ class Match3Service:
         saved = self.world_service.resume(row, self.world_service.read(row))
         profile = self.repo.profile(player)
         try:
-            return Context(
-                row,
-                saved,
-                profile,
-                Profile.model_validate_json(json.dumps(profile.data)),
-            )
+            state = Profile.model_validate_json(json.dumps(profile.data))
+            if state.island is not None:
+                refresh_time(state, saved.progress.world, row.last_seen_at)
+                canonical = state.model_dump(mode="json")
+                if canonical != profile.data:
+                    profile.data = canonical
+                    saved = self.world_service.stage(
+                        row, saved.progress, saved, row.last_seen_at
+                    )
+            return Context(row, saved, profile, state)
         except (ValidationError, ValueError) as error:
             raise Match3Error(
                 422,
@@ -166,6 +178,7 @@ class Match3Service:
             serverSavedAt=ctx.saved.serverSavedAt,
             runId=row.id,
             shiftId=run.rules.shiftId,
+            buildingId=run.rules.buildingId,
             board=run.board,
             goal=self.goal(run.rules, run),
             movesLeft=run.movesLeft,
@@ -204,6 +217,15 @@ class Match3Service:
                 Reason(code="warehouse_full", message="Склад этого ресурса заполнен")
             )
         if rules.shiftId == "dig":
+            if ctx.profile.island is not None and not accepted(
+                ctx.profile.island, "archaeologist"
+            ):
+                reasons.append(
+                    Reason(
+                        code="archaeologist_required",
+                        message="Пригласите археолога в поселении",
+                    )
+                )
             if ctx.saved.progress.world.generatorVersion != GENERATOR_V2:
                 reasons.append(
                     Reason(
@@ -240,7 +262,14 @@ class Match3Service:
             moves = MoveBreakdown(
                 base=10 + 5 * workers,
                 forest=profile.forestMoves if shift_id == "sawmill" else 0,
-                happiness=profile.happinessMoves,
+                happiness=profile.happinessMoves
+                + (
+                    2
+                    if shift_id == "farm"
+                    and profile.island
+                    and accepted(profile.island, "agronomist")
+                    else 0
+                ),
             )
         else:
             moves = MoveBreakdown(base=0)
@@ -249,17 +278,48 @@ class Match3Service:
             rules.charges = 0
         return rules, moves
 
-    def state(self, player: UUID) -> StateResponse:
+    def building_profile(
+        self, ctx: Context, building_id: str
+    ) -> tuple[ShiftId, Profile]:
+        island = ctx.profile.island
+        building = island.buildings.get(building_id) if island else None
+        shift = PLANS[building.buildingType].shift if building else None
+        if building is None or shift is None:
+            raise Match3Error(404, "building_not_found", "Добывающее здание не найдено")
+        profile = ctx.profile.model_copy(deep=True)
+        profile.workers[shift] = building.workers
+        profile.forestMoves = forest_bonus(ctx.saved.progress.world, building)
+        return shift, profile
+
+    def state(self, player: UUID, building_id: str | None = None) -> StateResponse:
         ctx = self.context(player)
+        selected = self.building_profile(ctx, building_id) if building_id else None
         active_row = self.repo.active(player)
         active = self.read_run(player, active_row.id)[1] if active_row else None
         shifts = []
         for shift_id in RULES:
-            rules, move_breakdown = self.configured_rules(ctx.profile, shift_id)
-            reasons = self.reasons(ctx, rules, active_row)
+            profile = (
+                selected[1] if selected and selected[0] == shift_id else ctx.profile
+            )
+            rules, move_breakdown = self.configured_rules(profile, shift_id)
+            reasons = self.reasons(
+                Context(ctx.world_row, ctx.saved, ctx.profile_row, profile),
+                rules,
+                active_row,
+            )
+            default_building = (
+                preferred_building(ctx.profile.island, shift_id)
+                if ctx.profile.island
+                else None
+            )
             shifts.append(
                 ShiftView(
                     shiftId=rules.shiftId,
+                    buildingId=building_id
+                    if selected and selected[0] == shift_id
+                    else default_building[0]
+                    if default_building
+                    else None,
                     title=rules.title,
                     resourceId=rules.resourceId,
                     goal=self.goal(rules),
@@ -269,7 +329,7 @@ class Match3Service:
                     if ctx.profile.energy.get(rules.shiftId, False)
                     else 0,
                     requiredWorkers=rules.requiredWorkers,
-                    assignedWorkers=ctx.profile.workers.get(rules.shiftId, 0),
+                    assignedWorkers=profile.workers.get(rules.shiftId, 0),
                     available=not reasons,
                     reasons=reasons,
                 )
@@ -311,6 +371,17 @@ class Match3Service:
             else None,
             lastResult=ctx.profile.lastResult,
             floodedCount=len(ctx.saved.progress.floodedCells),
+            islandMetrics=measurements(
+                ctx.profile.island,
+                ctx.profile,
+                ctx.saved.progress.world,
+                ctx.world_row.last_seen_at,
+            )
+            if ctx.profile.island
+            else None,
+            statisticsUnreadDay=ctx.profile.island.unreadDay
+            if ctx.profile.island
+            else None,
         )
         self.repo.db.commit()
         return result
@@ -445,18 +516,33 @@ class Match3Service:
         shift_id: ShiftId,
         key: str | None,
         target: Position | None = None,
+        building_id: str | None = None,
     ) -> RunView:
         ctx = self.context(player)
         body: dict[str, object] = {
             "shiftId": shift_id,
             "target": target.model_dump() if target else None,
         }
+        if building_id:
+            body["buildingId"] = building_id
         cached = self.cached(player, key, "start", body)
         if cached:
             assert isinstance(cached, RunView)
             return cached
-        rules, _ = self.configured_rules(ctx.profile, shift_id)
-        reasons = self.reasons(ctx, rules, self.repo.active(player))
+        profile = ctx.profile
+        if building_id:
+            building_shift, profile = self.building_profile(ctx, building_id)
+            if shift_id != building_shift:
+                raise Match3Error(
+                    422, "invalid_building", "Для здания нужна другая смена"
+                )
+        rules, _ = self.configured_rules(profile, shift_id)
+        rules.buildingId = building_id
+        reasons = self.reasons(
+            Context(ctx.world_row, ctx.saved, ctx.profile_row, profile),
+            rules,
+            self.repo.active(player),
+        )
         if reasons:
             raise Match3Error(409, reasons[0].code, reasons[0].message)
         if not ctx.profile.energy.get(shift_id, False):
@@ -477,6 +563,17 @@ class Match3Service:
             chargesLeft=rules.charges,
             siteId=site_id,
             digDepth=depth,
+            wet=WetProgress(
+                dedicated=False,
+                target=2,
+                remaining=[
+                    CellPosition(row=3, column=1),
+                    CellPosition(row=3, column=2),
+                ],
+                cleared=0,
+            )
+            if building_id and ctx.saved.progress.floodedCells
+            else None,
         )
         row = Match3RunRow(
             id=uuid4(),

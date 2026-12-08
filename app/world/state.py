@@ -20,6 +20,20 @@ Timestamp = Annotated[int | float, Field(ge=0)]
 Terrain = Literal["grass", "forest", "rock", "coast", "water", "river", "fog"]
 FLOODABLE_TERRAIN = ("grass", "forest", "rock", "coast")
 Building = Literal["townHall", "home", "lumbermill", "farm", "warehouse"]
+StructureType = Literal[
+    Building,
+    "residence",
+    "quarry",
+    "mine",
+    "waterworks",
+    "coal",
+    "wind",
+    "solar",
+    "battery",
+    "hydro",
+    "recycling",
+    "park",
+]
 
 
 class Model(BaseModel):
@@ -43,12 +57,24 @@ class Cell(Position):
     variant: Annotated[int, Field(ge=0, le=2)] | None = None
     building: Building | None = None
     buildingLevel: Annotated[int, Field(ge=1)] | None = None
+    structureType: StructureType | None = None
 
     @model_validator(mode="after")
     def validate_building(self) -> Self:
         if self.buildingLevel is not None and self.building is None:
             raise ValueError("Уровень задан без здания")
-        if self.building and (self.state != "visible" or self.type != "grass"):
+        if self.structureType is not None and self.building is None:
+            raise ValueError("Тип задан без здания")
+        terrain_allowed = (
+            self.type == "grass"
+            or self.type == "rock"
+            and self.structureType in ("mine", "quarry")
+            or self.type == "coast"
+            and self.structureType == "waterworks"
+            or self.type == "river"
+            and self.structureType == "hydro"
+        )
+        if self.building and (self.state != "visible" or not terrain_allowed):
             raise ValueError("Здание находится на недопустимой клетке")
         if self.type == "fog" and self.state != "unexplored":
             raise ValueError("Туман не может быть открытой клеткой")
