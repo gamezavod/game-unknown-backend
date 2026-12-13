@@ -100,6 +100,8 @@ def test_building_shows_actual_shift_moves(
     client: TestClient, island: list[int]
 ) -> None:
     state = settlement(client)
+    assert state["nextPopulation"] == 10
+    assert state["nextHappiness"] is None and state["nextPollution"] is None
     mill = next(b for b in state["buildings"] if b["buildingType"] == "lumbermill")
     action = {"type": "workers", "buildingId": mill["id"], "count": 1}
     changed = command(client, state, action)

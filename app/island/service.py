@@ -68,6 +68,8 @@ class SettlementView(Model):
     waterSupply: Natural
     stage: Stage
     nextPopulation: int | None
+    nextHappiness: int | None
+    nextPollution: int | None
     buildings: list[BuildingView]
     catalog: list[PlanView]
     applicants: list[ApplicantView]
@@ -216,6 +218,8 @@ class IslandService:
             state, ctx.profile, ctx.saved.progress.world, ctx.world_row.last_seen_at
         )
         stage = stage_for(stats)
+        index = next(i for i, step in enumerate(STAGES) if step[0] == stage)
+        goal = STAGES[index + 1] if index + 1 < len(STAGES) else None
 
         def shift_moves(building: BuildingState) -> int | None:
             shift = PLANS[building.buildingType].shift
@@ -239,14 +243,9 @@ class IslandService:
             freeWorkers=max(0, self.free_workers(state)),
             waterSupply=water(state),
             stage=stage,
-            nextPopulation=next(
-                (
-                    threshold
-                    for _, threshold, _, _ in STAGES
-                    if threshold > stats.population
-                ),
-                None,
-            ),
+            nextPopulation=goal[1] if goal else None,
+            nextHappiness=goal[2] if goal and goal[2] else None,
+            nextPollution=goal[3] if goal and goal[3] < 100 else None,
             buildings=[
                 BuildingView(
                     **b.model_dump(),
