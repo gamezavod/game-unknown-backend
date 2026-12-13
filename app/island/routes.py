@@ -1,7 +1,9 @@
 from typing import Annotated
+from uuid import UUID
 
-from fastapi import APIRouter, Depends, Header
+from fastapi import APIRouter, Depends, Header, Query
 
+from app.island.rating import RatingPage, Visit, rating, visit
 from app.island.service import (
     AnswerView,
     IslandService,
@@ -87,3 +89,25 @@ def statistics_read(
     player: Player, service: Service, body: ReadEvent
 ) -> StatisticsView:
     return service.statistics(player, body.day)
+
+
+@router.get("/rating")
+def island_rating(
+    player: Player,
+    service: Service,
+    page: Annotated[int, Query(ge=1, le=1000000)] = 1,
+) -> RatingPage:
+    ctx, _ = service.context(player)
+    result = rating(service.shifts.repo.db, ctx.world_row, page)
+    service.commit(ctx)
+    return result
+
+
+@router.get("/islands/{public_id}")
+def visit_island(public_id: UUID, player: Player, service: Service) -> Visit:
+    return visit(
+        service.shifts.repo.db,
+        player,
+        public_id,
+        guest=service.shifts.settings.game_auth_mode == "guest",
+    )

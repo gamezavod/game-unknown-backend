@@ -1,13 +1,18 @@
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import httpx
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy.orm import Session
 
 from app import gamezavod
 from app.config import get_settings
+from app.db import get_engine
+from app.island.rating import score
+from app.island.state import Metrics
+from app.models import WorldSave
 
 
 @pytest.fixture
@@ -138,3 +143,71 @@ def test_first_login_race(client: TestClient, provider: list[str]) -> None:
 
     with ThreadPoolExecutor(max_workers=2) as pool:
         assert len(set(pool.map(open_island, ["first", "another-device"]))) == 1
+
+
+def test_rating_and_visit_are_read_only(
+    client: TestClient, provider: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(get_settings(), "game_auth_mode", "guest")
+    assert client.post("/game/session", json={}).status_code == 200
+    assert client.get("/game/match3/state").status_code == 200
+    monkeypatch.setattr(get_settings(), "game_auth_mode", "gamezavod")
+    for token in ("first", "second"):
+        response = client.post("/game/session", headers=auth(token), json={})
+        assert response.status_code == 200
+        assert client.get("/game/match3/state", headers=auth(token)).status_code == 200
+    board = client.get("/game/rating", headers=auth("first")).json()
+    assert board["total"] == 2
+    assert [item["rank"] for item in board["entries"]] == [1, 2]
+    other = next(item for item in board["entries"] if item != board["own"])
+    target = client.get("/game/progress", headers=auth("second")).json()
+    target_id = UUID(target["playerId"])
+    assert other["id"] != str(target_id)
+    with Session(get_engine()) as db:
+        row = db.get_one(WorldSave, target_id)
+        stamp = row.last_seen_at, row.server_saved_at
+    url = "/game/islands/" + other["id"]
+    assert client.get(url).status_code == 401
+    assert client.get(url, headers=auth("second")).status_code == 404
+    visit = client.get(url, headers=auth("first"))
+    assert visit.status_code == 200, visit.text
+    assert visit.json()["island"] == other
+    assert visit.json()["cells"]
+    assert set(visit.json()) == {"island", "cells", "floodedCells", "saplings"}
+    assert all(
+        field not in visit.text for field in ("seed", "playerId", "workers", "stock")
+    )
+    assert client.post(url, headers=auth("first"), json={}).status_code == 405
+    with Session(get_engine()) as db:
+        row = db.get_one(WorldSave, target_id)
+        assert (row.last_seen_at, row.server_saved_at) == stamp
+
+
+def test_rating_formula() -> None:
+    metrics = Metrics(
+        population=25, happiness=75, pollution=0, energyProduced=6, energyUsed=5
+    )
+    assert score(metrics) == 188
+    metrics.pollution = 100
+    assert score(metrics) == 94
+    metrics.happiness = 0
+    assert score(metrics) == 0
+
+
+def test_rating_pagination_and_own_position(client: TestClient) -> None:
+    for _ in range(8):
+        player = str(uuid4())
+        query = {"player_id": player}
+        assert client.post("/game/session", params=query, json={}).status_code == 200
+        assert client.get("/game/match3/state", params=query).status_code == 200
+    first = client.get("/game/rating", params=query).json()
+    second = client.get("/game/rating?page=2&player_id=" + player).json()
+    assert first["pages"] == second["pages"] == 2
+    assert first["own"] == second["own"]
+    entries = first["entries"] + second["entries"]
+    assert [e["rank"] for e in entries] == list(range(1, 9))
+    assert len({e["id"] for e in entries}) == 8
+    assert entries[first["own"]["rank"] - 1] == first["own"]
+    assert [e["score"] for e in entries] == sorted(
+        (e["score"] for e in entries), reverse=True
+    )

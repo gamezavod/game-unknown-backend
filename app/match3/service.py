@@ -16,6 +16,7 @@ from app.island.economy import (
     preferred_building,
     refresh_time,
 )
+from app.island.rating import publish
 from app.match3 import engine
 from app.match3.config import PLAN_BONUS, RULES, TRIPLED_BONUS
 from app.match3.questions import (
@@ -119,6 +120,7 @@ class Match3Service:
                     saved = self.world_service.stage(
                         row, saved.progress, saved, row.last_seen_at
                     )
+            publish(row, state, saved.progress.world)
             return Context(row, saved, profile, state)
         except (ValidationError, ValueError) as error:
             raise Match3Error(
@@ -469,6 +471,7 @@ class Match3Service:
         ctx.world_row.data = ctx.saved.model_dump(mode="json")
         ctx.world_row.server_saved_at = stamp
         ctx.profile_row.data = ctx.profile.model_dump(mode="json")
+        publish(ctx.world_row, ctx.profile, progress.world)
 
     def persist(self, ctx: Context, row: Match3RunRow, run: Run) -> None:
         self.persist_world(ctx)
