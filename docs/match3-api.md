@@ -10,7 +10,9 @@
 
 ## Сессия и установка
 
-Маршруты `/game/match3/*` публичные, без JWT. Используется прежний `player_id` или cookie `game_player_id`. Сначала создайте/откройте мир:
+Сначала откройте мир через `POST /game/session` с телом `{}`. Передавайте Bearer-токен сайта при открытии мира и при всех запросах к рабочим сменам. Общий банк вопросов `GET /game/match3/questions` доступен без входа. [Авторизация и сохранения](world-and-saves.md).
+
+Пример только для локальной базы с `GAME_AUTH_MODE=guest`:
 
 ```sh
 curl -c cookies.txt -H 'Content-Type: application/json' \
@@ -18,7 +20,7 @@ curl -c cookies.txt -H 'Content-Type: application/json' \
 curl -b cookies.txt http://localhost:8000/game/match3/state
 ```
 
-Вместо cookie передавайте `?player_id=<UUID>` в каждый запрос. Новый случайный ID на каждом запросе не продолжает прежнюю сессию. Знание ID в этом временном публичном режиме позволяет работать с соответствующим миром; существующие `/auth/*` и `/me` не изменяются.
+В локальном гостевом режиме можно передавать `?player_id=<UUID>` в каждый запрос. Миры аккаунтов в этом режиме закрыты.
 
 Перед запуском обновите БД: `uv run alembic upgrade head`. Миграция `004_match3` добавляет `match3_profiles`, `match3_runs` и `match3_receipts`; прежние миры и аккаунты сохраняются. Локальный Docker Compose применяет её существующим сервисом `migrate`. В Swagger `/docs` появился раздел «Рабочие смены match-3».
 

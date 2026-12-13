@@ -52,9 +52,11 @@ class WorldSave(Base):
         CheckConstraint("server_saved_at >= 0", name="ck_world_saved_at"),
         CheckConstraint("last_seen_at >= 0", name="ck_world_last_seen_at"),
         UniqueConstraint("user_id", name="uq_world_saves_user_id"),
+        UniqueConstraint("gamezavod_id", name="uq_world_saves_gamezavod_id"),
     )
 
     player_id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
+    gamezavod_id: Mapped[str | None] = mapped_column(String(128))
     user_id: Mapped[UUID | None] = mapped_column(
         ForeignKey("users.id", ondelete="CASCADE")
     )

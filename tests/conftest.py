@@ -17,6 +17,7 @@ def client(monkeypatch: pytest.MonkeyPatch) -> Iterator[TestClient]:
     if not (make_url(url).database or "").endswith("_test"):
         raise RuntimeError("Tests require a database name ending in _test")
     monkeypatch.setenv("DATABASE_URL", url)
+    monkeypatch.setenv("GAME_AUTH_MODE", "guest")
     get_settings.cache_clear()
     get_engine.cache_clear()
     engine = create_engine(url)

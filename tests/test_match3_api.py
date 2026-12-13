@@ -99,7 +99,7 @@ def assign_workers(count: int) -> Callable[[Profile], None]:
     return apply
 
 
-def test_match3_routes_are_public(client: TestClient) -> None:
+def test_match3_guest_demo_and_api_security(client: TestClient) -> None:
     assert client.get(PREFIX + "/state").status_code == 404
     client.post("/game/session", json={})
     state = client.get(PREFIX + "/state").json()
@@ -131,7 +131,9 @@ def test_match3_routes_are_public(client: TestClient) -> None:
         for operation in methods.values()
     ]
     assert len(operations) == 11
-    assert all(not operation.get("security") for operation in operations)
+    assert [op for op in operations if not op.get("security")] == [
+        paths[PREFIX + "/questions"]["get"]
+    ]
     assert client.get("/me").status_code == 401
 
 

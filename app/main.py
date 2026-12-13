@@ -41,9 +41,10 @@ def create_app() -> FastAPI:
         headers = {"WWW-Authenticate": "Bearer"} if exc.status == 401 else {}
         if exc.status == 429:
             headers["Retry-After"] = str(get_settings().login_window_seconds)
-        return JSONResponse(
-            status_code=exc.status, content={"detail": exc.detail}, headers=headers
-        )
+        content = {"detail": exc.detail}
+        if exc.status in (502, 503):
+            content["code"] = "auth_unavailable"
+        return JSONResponse(status_code=exc.status, content=content, headers=headers)
 
     @app.middleware("http")
     async def no_store(

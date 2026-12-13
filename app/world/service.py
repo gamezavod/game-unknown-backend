@@ -129,7 +129,9 @@ class WorldService:
                 wire(save, player_id),
             )
 
-    def open(self, player_id: UUID, body: OpenWorld) -> StoredSave:
+    def open(
+        self, player_id: UUID, body: OpenWorld, account: str | None = None
+    ) -> StoredSave:
         row = self.repo.get(player_id)
         if row is not None:
             return self.load(player_id)
@@ -156,9 +158,13 @@ class WorldService:
             progress=progress,
         )
         self.repo.add_if_missing(
-            player_id, save.model_dump(), now, protected_cells(progress.world)
+            player_id, save.model_dump(), now, protected_cells(progress.world), account
         )
-        # Один остров на playerId, включая одновременное создание с двух устройств.
+        # Если два устройства вошли одновременно, повторно читаем победившую запись.
+        if account is not None:
+            saved_player = self.repo.account_player(account)
+            assert saved_player is not None
+            player_id = saved_player
         return self.load(player_id)
 
     def load(self, player_id: UUID) -> StoredSave:

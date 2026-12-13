@@ -19,6 +19,7 @@ class Settings(BaseSettings):
     login_window_seconds: int = Field(default=300, gt=0)
     sapling_growth_ms: int = Field(default=60000, gt=0)
     max_save_bytes: int = Field(default=10485760, gt=0)
+    game_auth_mode: Literal["gamezavod", "guest"] = "gamezavod"
 
     @model_validator(mode="after")
     def validate_database(self) -> "Settings":
