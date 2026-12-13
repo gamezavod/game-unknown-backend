@@ -86,6 +86,15 @@ def test_construct_move_and_keep_warehouse_in_sync(
     )
 
 
+def test_first_player_has_no_fake_neighbours(
+    client: TestClient, island: list[int]
+) -> None:
+    board = client.get("/game/rating").json()
+    assert board["total"] == 1 and board["entries"] == [board["own"]]
+    assert board["own"]["rank"] == 1 and board["own"]["population"] == 8
+    assert client.get("/game/islands/" + board["own"]["id"]).status_code == 404
+
+
 def test_settlement_workers_and_active_building_shift(
     client: TestClient, island: list[int]
 ) -> None:

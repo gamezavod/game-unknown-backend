@@ -40,7 +40,8 @@ def initialize(world: World, profile: Profile, now: int) -> IslandState:
             plan = PLANS[kind]
             residents = min(settlers, plan.homes)
             settlers -= residents
-            workers = profile.workers.get(plan.shift, 0) if plan.shift else 0
+            # У нового острова работают только стартовые лесопилка и ферма.
+            workers = 2 if kind in ("lumbermill", "farm") else 0
             state.buildings[str(uuid4())] = BuildingState(
                 buildingType=kind,
                 position=Position(q=cell.q, r=cell.r),

@@ -12,6 +12,7 @@ from app.island.balance import PLANS
 from app.island.economy import (
     accepted,
     forest_bonus,
+    initialize,
     measurements,
     preferred_building,
     refresh_time,
@@ -112,11 +113,16 @@ class Match3Service:
         profile = self.repo.profile(player)
         try:
             state = Profile.model_validate_json(json.dumps(profile.data))
-            if state.island is not None:
-                refresh_time(state, saved.progress.world, row.last_seen_at)
-                canonical = state.model_dump(mode="json")
-                if canonical != profile.data:
-                    profile.data = canonical
+            # Все точки входа используют одни и те же постройки, в том числе
+            # у старых профилей, в которых ещё нет сохранённого поселения.
+            first_load = state.island is None
+            if first_load:
+                initialize(saved.progress.world, state, row.last_seen_at)
+            refresh_time(state, saved.progress.world, row.last_seen_at)
+            canonical = state.model_dump(mode="json")
+            if canonical != profile.data:
+                profile.data = canonical
+                if not first_load:
                     saved = self.world_service.stage(
                         row, saved.progress, saved, row.last_seen_at
                     )
@@ -205,7 +211,16 @@ class Match3Service:
             reasons.append(
                 Reason(code="active_run", message="Сначала завершите активную смену")
             )
-        if ctx.profile.workers.get(rules.shiftId, 0) < rules.requiredWorkers:
+        island = ctx.profile.island
+        assert island is not None
+        if rules.requiredWorkers and not preferred_building(island, rules.shiftId):
+            reasons.append(
+                Reason(
+                    code="building_required",
+                    message=f"Сначала построй здание «{rules.title}» в поселении.",
+                )
+            )
+        elif ctx.profile.workers.get(rules.shiftId, 0) < rules.requiredWorkers:
             reasons.append(
                 Reason(
                     code="no_workers", message="Для смены нужен хотя бы один работник"
@@ -219,20 +234,18 @@ class Match3Service:
                 Reason(code="warehouse_full", message="Склад этого ресурса заполнен")
             )
         if rules.shiftId == "dig":
-            if ctx.profile.island is not None and not accepted(
-                ctx.profile.island, "archaeologist"
-            ):
-                reasons.append(
-                    Reason(
-                        code="archaeologist_required",
-                        message="Пригласите археолога в поселении",
-                    )
-                )
             if ctx.saved.progress.world.generatorVersion != GENERATOR_V2:
                 reasons.append(
                     Reason(
                         code="unsupported_generator",
                         message="Эта версия генератора не поддерживает расширение",
+                    )
+                )
+            elif not accepted(island, "archaeologist"):
+                reasons.append(
+                    Reason(
+                        code="archaeologist_required",
+                        message="Пригласите археолога в поселении",
                     )
                 )
             elif not self.site_available(ctx.saved.progress):
@@ -295,6 +308,8 @@ class Match3Service:
 
     def state(self, player: UUID, building_id: str | None = None) -> StateResponse:
         ctx = self.context(player)
+        island = ctx.profile.island
+        assert island is not None
         selected = self.building_profile(ctx, building_id) if building_id else None
         active_row = self.repo.active(player)
         active = self.read_run(player, active_row.id)[1] if active_row else None
@@ -309,11 +324,7 @@ class Match3Service:
                 rules,
                 active_row,
             )
-            default_building = (
-                preferred_building(ctx.profile.island, shift_id)
-                if ctx.profile.island
-                else None
-            )
+            default_building = preferred_building(island, shift_id)
             shifts.append(
                 ShiftView(
                     shiftId=rules.shiftId,
@@ -374,16 +385,12 @@ class Match3Service:
             lastResult=ctx.profile.lastResult,
             floodedCount=len(ctx.saved.progress.floodedCells),
             islandMetrics=measurements(
-                ctx.profile.island,
+                island,
                 ctx.profile,
                 ctx.saved.progress.world,
                 ctx.world_row.last_seen_at,
-            )
-            if ctx.profile.island
-            else None,
-            statisticsUnreadDay=ctx.profile.island.unreadDay
-            if ctx.profile.island
-            else None,
+            ),
+            statisticsUnreadDay=island.unreadDay,
         )
         self.repo.db.commit()
         return result

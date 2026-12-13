@@ -77,6 +77,6 @@ def new_profile() -> Profile:
     return Profile(
         stock=Resources(wood=120, food=80, stone=60, iron=0),
         limits=Resources(wood=200, food=200, stone=200, iron=200),
-        workers={"sawmill": 2, "farm": 2, "quarry": 2, "mine": 1, "dig": 0},
-        energy={key: key == "sawmill" for key in RULES},
+        workers={key: 0 for key in RULES},
+        energy={key: False for key in RULES},
     )

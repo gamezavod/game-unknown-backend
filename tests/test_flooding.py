@@ -4,6 +4,7 @@ from uuid import UUID, uuid4
 
 import pytest
 from fastapi.testclient import TestClient
+from shift_setup import unlock_shift
 from sqlalchemy.orm import Session
 
 from app.db import get_engine
@@ -281,6 +282,7 @@ def test_ordinary_shift_uses_its_question_bank_when_island_is_flooded(
     clock[0] += DAY_MS
     flooded = load(client, stored)
     params = {"player_id": str(flooded.playerId)}
+    unlock_shift(client, params, shift_id)
     cards = QUESTION_BANK[shift_id]
     excavation_site_id = None
     for index, card in enumerate(cards):
@@ -482,7 +484,10 @@ def test_match3_requests_count_as_activity_and_apply_offline_flooding(
     for _ in range(2):
         clock[0] += DAY_MS - 1
         assert client.get("/game/match3/state", params=params).status_code == 200
-    assert load(client, stored) == stored
+    # За это время экономика уже изменила версию сохранения, но не карту.
+    current = load(client, stored)
+    assert current.serverSavedAt > stored.serverSavedAt
+    assert decode_save(current.data).progress == decode_save(stored.data).progress
     clock[0] += 2 * DAY_MS
     response = client.get("/game/match3/state", params=params)
     assert response.status_code == 200, response.text

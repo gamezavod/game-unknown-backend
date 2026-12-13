@@ -175,8 +175,8 @@ class Profile(Model):
     limits: Resources
     workers: dict[ShiftId, Natural]
     energy: dict[ShiftId, bool]
-    happinessMoves: Natural = 2
-    forestMoves: Natural = 2
+    happinessMoves: Natural = 0
+    forestMoves: Natural = 0
     lastResult: Result | None = None
 
 

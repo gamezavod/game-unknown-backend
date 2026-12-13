@@ -8,7 +8,7 @@ from sqlalchemy.orm import Session
 from sqlalchemy.sql import Subquery
 
 from app.island.balance import DAY_MS
-from app.island.economy import initialize, measurements
+from app.island.economy import measurements
 from app.island.state import Metrics
 from app.models import WorldSave
 from app.world.service import WorldError
@@ -93,9 +93,7 @@ def score(metrics: Metrics) -> int:
 def publish(row: WorldSave, profile: "Profile", world: World) -> None:
     now = row.last_seen_at
     state = profile.island
-    if state is None:
-        # До первого открытия поселения используем стартовую рассадку жителей.
-        state = initialize(world, profile.model_copy(), now)
+    assert state is not None
     metrics = measurements(state, profile, world, now)
     if row.public_id is None:
         row.public_id = uuid4()

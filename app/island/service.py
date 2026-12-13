@@ -4,7 +4,6 @@ from uuid import UUID, uuid4
 from app.island.balance import DAY_MS, PLANS, RESOURCE_IDS, SPECIALTIES, STAGES, TOPICS
 from app.island.economy import (
     accepted,
-    initialize,
     measurements,
     refresh,
     stage_for,
@@ -118,12 +117,7 @@ class IslandService:
     def context(self, player: UUID) -> tuple[Context, IslandState]:
         ctx = self.shifts.context(player)
         state = ctx.profile.island
-        if state is None:
-            now = ctx.world_row.last_seen_at
-            world = ctx.saved.progress.world
-            state = initialize(world, ctx.profile, now)
-            refresh(ctx.profile, world, state, now)
-            self.shifts.persist_world(ctx)
+        assert state is not None
         return ctx, state
 
     def receipt(
