@@ -1,13 +1,14 @@
-"""Значения из frontend 1c43202, src/match3.ts и match3-ui.ts.
-
-Это согласованные настройки прототипа, а не симуляция экономики острова.
-Новых платежей за раскопки нет: прототип считает провизию уже внесённой.
-"""
+"""Цели и фишки смен. Ходы добывающих зданий рассчитывает Match3Service."""
 
 from app.match3.state import Profile, Resources, Rules, ShiftId
 
 PLAN_BONUS = 5
 TRIPLED_BONUS = 3 * PLAN_BONUS
+
+
+def worker_moves(workers: int) -> int:
+    return 10 + 5 * workers if workers else 0
+
 
 RULES: dict[ShiftId, Rules] = {
     "sawmill": Rules(
@@ -18,7 +19,7 @@ RULES: dict[ShiftId, Rules] = {
         chips=["log", "tree", "leaf", "acorn", "mushroom"],
         target=30,
         bonus=PLAN_BONUS,
-        moves=24,
+        moves=worker_moves(1),
         charges=1,
         requiredWorkers=1,
     ),
@@ -30,7 +31,7 @@ RULES: dict[ShiftId, Rules] = {
         chips=["wheat", "carrot", "apple", "sunflower", "pumpkin"],
         target=30,
         bonus=PLAN_BONUS,
-        moves=22,
+        moves=worker_moves(1),
         charges=0,
         requiredWorkers=1,
     ),
@@ -42,7 +43,7 @@ RULES: dict[ShiftId, Rules] = {
         chips=["rock", "sand", "brick", "crystal", "clay"],
         target=30,
         bonus=PLAN_BONUS,
-        moves=22,
+        moves=worker_moves(1),
         charges=0,
         requiredWorkers=1,
     ),
@@ -54,7 +55,7 @@ RULES: dict[ShiftId, Rules] = {
         chips=["ore", "gem", "lantern", "pickaxe", "gear"],
         target=30,
         bonus=PLAN_BONUS,
-        moves=17,
+        moves=worker_moves(1),
         charges=0,
         requiredWorkers=1,
     ),

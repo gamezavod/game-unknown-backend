@@ -4,6 +4,7 @@ from uuid import UUID, uuid4
 from app.island.balance import DAY_MS, PLANS, RESOURCE_IDS, SPECIALTIES, STAGES, TOPICS
 from app.island.economy import (
     accepted,
+    forest_bonus,
     measurements,
     refresh,
     stage_for,
@@ -38,6 +39,7 @@ class BuildingView(BuildingState):
     maxWorkers: int
     housing: int
     shiftId: str | None
+    shiftMoves: int | None
 
 
 class PlanView(Model):
@@ -214,6 +216,20 @@ class IslandService:
             state, ctx.profile, ctx.saved.progress.world, ctx.world_row.last_seen_at
         )
         stage = stage_for(stats)
+
+        def shift_moves(building: BuildingState) -> int | None:
+            shift = PLANS[building.buildingType].shift
+            if not shift:
+                return None
+            bonus = (
+                forest_bonus(ctx.saved.progress.world, building)
+                if shift == "sawmill"
+                else 0
+            )
+            return self.shifts.shift_moves(
+                ctx.profile, shift, building.workers, bonus
+            ).total
+
         assert ctx.saved.serverSavedAt is not None
         return SettlementView(
             serverSavedAt=int(ctx.saved.serverSavedAt),
@@ -239,6 +255,7 @@ class IslandService:
                     maxWorkers=PLANS[b.buildingType].jobs,
                     housing=PLANS[b.buildingType].homes,
                     shiftId=PLANS[b.buildingType].shift,
+                    shiftMoves=shift_moves(b),
                 )
                 for key, b in state.buildings.items()
             ],

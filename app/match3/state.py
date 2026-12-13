@@ -296,10 +296,11 @@ class MoveBreakdown(Model):
     base: Natural
     forest: Natural = 0
     happiness: Natural = 0
+    agronomist: Natural = Field(default=0, exclude_if=lambda value: value == 0)
 
     @property
     def total(self) -> int:
-        return self.base + self.forest + self.happiness
+        return self.base + self.forest + self.happiness + self.agronomist
 
 
 class ShiftView(Model):

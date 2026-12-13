@@ -19,7 +19,7 @@ from app.island.economy import (
 )
 from app.island.rating import publish
 from app.match3 import engine
-from app.match3.config import PLAN_BONUS, RULES, TRIPLED_BONUS
+from app.match3.config import PLAN_BONUS, RULES, TRIPLED_BONUS, worker_moves
 from app.match3.questions import (
     DRAIN_QUESTIONS,
     DRAIN_QUESTIONS_BY_ID,
@@ -266,30 +266,34 @@ class Match3Service:
         return bool(progress.activeExcavation or Match3Service.frontier(progress))
 
     @staticmethod
+    def shift_moves(
+        profile: Profile, shift_id: ShiftId, workers: int, forest: int
+    ) -> MoveBreakdown:
+        if RULES[shift_id].resourceId is None:
+            return MoveBreakdown(base=RULES[shift_id].moves)
+        if not workers:
+            return MoveBreakdown(base=0)
+        return MoveBreakdown(
+            base=worker_moves(workers),
+            forest=forest if shift_id == "sawmill" else 0,
+            happiness=profile.happinessMoves,
+            agronomist=2
+            if shift_id == "farm"
+            and profile.island
+            and accepted(profile.island, "agronomist")
+            else 0,
+        )
+
+    @staticmethod
     def configured_rules(
         profile: Profile, shift_id: ShiftId
     ) -> tuple[Rules, MoveBreakdown]:
         rules = RULES[shift_id].model_copy(deep=True)
-        workers = profile.workers.get(shift_id, 0)
-        if rules.resourceId is None:
-            moves = MoveBreakdown(base=rules.moves)
-        elif workers:
-            moves = MoveBreakdown(
-                base=10 + 5 * workers,
-                forest=profile.forestMoves if shift_id == "sawmill" else 0,
-                happiness=profile.happinessMoves
-                + (
-                    2
-                    if shift_id == "farm"
-                    and profile.island
-                    and accepted(profile.island, "agronomist")
-                    else 0
-                ),
-            )
-        else:
-            moves = MoveBreakdown(base=0)
+        moves = Match3Service.shift_moves(
+            profile, shift_id, profile.workers.get(shift_id, 0), profile.forestMoves
+        )
         rules.moves = moves.total
-        if not profile.energy.get(shift_id, False):
+        if not rules.moves or not profile.energy.get(shift_id, False):
             rules.charges = 0
         return rules, moves
 
@@ -338,9 +342,7 @@ class Match3Service:
                     goal=self.goal(rules),
                     moves=rules.moves,
                     moveBreakdown=move_breakdown,
-                    charges=rules.charges
-                    if ctx.profile.energy.get(rules.shiftId, False)
-                    else 0,
+                    charges=rules.charges,
                     requiredWorkers=rules.requiredWorkers,
                     assignedWorkers=profile.workers.get(rules.shiftId, 0),
                     available=not reasons,
@@ -555,8 +557,6 @@ class Match3Service:
         )
         if reasons:
             raise Match3Error(409, reasons[0].code, reasons[0].message)
-        if not ctx.profile.energy.get(shift_id, False):
-            rules.charges = 0
         site_id, depth = (
             self.prepare_dig(ctx.saved.progress, target)
             if shift_id == "dig"
