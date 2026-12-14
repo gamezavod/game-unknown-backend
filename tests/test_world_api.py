@@ -375,7 +375,7 @@ def test_cookie_session_works_without_registration_or_jwt(client: TestClient) ->
         client.get(
             "/game/progress", headers={"Authorization": "Bearer invalid"}
         ).status_code
-        == 200
+        == 403
     )
     with Session(get_engine()) as db:
         row = db.get(WorldSave, saved.playerId)
@@ -408,12 +408,12 @@ def test_cookie_session_works_without_registration_or_jwt(client: TestClient) ->
     )
 
 
-def test_game_openapi_has_no_security_requirement(client: TestClient) -> None:
+def test_game_openapi_protects_player_data(client: TestClient) -> None:
     paths = client.get("/openapi.json").json()["paths"]
     for path, methods in paths.items():
-        if path.startswith("/game/"):
+        if path.startswith("/game/") and path != "/game/match3/questions":
             for operation in methods.values():
-                assert not operation.get("security")
+                assert operation.get("security") == [{"HTTPBearer": []}]
     assert paths["/me"]["get"]["security"]
     assert client.get("/me").status_code == 401
     assert (

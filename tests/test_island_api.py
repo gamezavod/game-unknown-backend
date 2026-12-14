@@ -11,6 +11,7 @@ from sqlalchemy.orm import Session
 from app.db import get_engine
 from app.island.balance import DAY_MS, HOUR_MS
 from app.models import Match3ProfileRow
+from app.world.generator import neighbors
 from app.world.repository import WorldRepository
 
 
@@ -84,6 +85,76 @@ def test_construct_move_and_keep_warehouse_in_sync(
         client.get("/game/match3/state").json()["warehouse"]
         == moved.json()["warehouse"]
     )
+
+
+def test_first_player_has_no_fake_neighbours(
+    client: TestClient, island: list[int]
+) -> None:
+    board = client.get("/game/rating").json()
+    assert board["total"] == 1 and board["entries"] == [board["own"]]
+    assert board["own"]["rank"] == 1 and board["own"]["population"] == 8
+    assert client.get("/game/islands/" + board["own"]["id"]).status_code == 404
+
+
+def test_building_shows_actual_shift_moves(
+    client: TestClient, island: list[int]
+) -> None:
+    state = settlement(client)
+    assert state["nextPopulation"] == 10
+    assert state["nextHappiness"] is None and state["nextPollution"] is None
+    mill = next(b for b in state["buildings"] if b["buildingType"] == "lumbermill")
+    action = {"type": "workers", "buildingId": mill["id"], "count": 1}
+    changed = command(client, state, action)
+    assert changed.status_code == 200
+    card = next(b for b in changed.json()["buildings"] if b["id"] == mill["id"])
+    shifts = client.get("/game/match3/state", params={"building_id": mill["id"]})
+    brief = next(s for s in shifts.json()["shifts"] if s["shiftId"] == "sawmill")
+    run = client.post(
+        "/game/match3/runs", json={"shiftId": "sawmill", "buildingId": mill["id"]}
+    )
+    assert card["shiftMoves"] == brief["moves"] == run.json()["movesLeft"] == 19
+
+
+def test_only_mature_nearby_forest_adds_moves(
+    client: TestClient, island: list[int]
+) -> None:
+    def mill() -> dict[str, Any]:
+        return next(
+            b
+            for b in settlement(client)["buildings"]
+            if b["buildingType"] == "lumbermill"
+        )
+
+    def change(kind: str, position: dict[str, int]) -> dict[str, Any]:
+        saved = client.get("/game/progress").json()
+        response = client.post(
+            "/game/actions",
+            json={
+                "expectedServerSavedAt": saved["serverSavedAt"],
+                "action": {"type": kind, "position": position},
+            },
+        )
+        assert response.status_code == 200, response.text
+        return cast(dict[str, Any], json.loads(response.json()["data"])["progress"])
+
+    initial = mill()
+    center = initial["position"]
+    adjacent = neighbors((center["q"], center["r"]))
+    saved = client.get("/game/progress").json()
+    cells = json.loads(saved["data"])["progress"]["world"]["cells"]
+    forests = [
+        {"q": c["q"], "r": c["r"]}
+        for c in cells
+        if c["type"] == "forest" and (c["q"], c["r"]) in adjacent
+    ]
+    assert forests
+    for position in forests:
+        change("chopForest", position)
+    assert mill()["shiftMoves"] == initial["shiftMoves"] - 2
+    planted = change("plantForest", forests[0])
+    assert mill()["shiftMoves"] == initial["shiftMoves"] - 2
+    island[0] += planted["saplings"][0]["growthDurationMs"] + 1
+    assert mill()["shiftMoves"] == initial["shiftMoves"]
 
 
 def test_settlement_workers_and_active_building_shift(

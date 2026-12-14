@@ -4,7 +4,7 @@ from uuid import UUID, uuid4
 from app.island.balance import DAY_MS, PLANS, RESOURCE_IDS, SPECIALTIES, STAGES, TOPICS
 from app.island.economy import (
     accepted,
-    initialize,
+    forest_bonus,
     measurements,
     refresh,
     stage_for,
@@ -39,6 +39,7 @@ class BuildingView(BuildingState):
     maxWorkers: int
     housing: int
     shiftId: str | None
+    shiftMoves: int | None
 
 
 class PlanView(Model):
@@ -67,6 +68,8 @@ class SettlementView(Model):
     waterSupply: Natural
     stage: Stage
     nextPopulation: int | None
+    nextHappiness: int | None
+    nextPollution: int | None
     buildings: list[BuildingView]
     catalog: list[PlanView]
     applicants: list[ApplicantView]
@@ -118,12 +121,7 @@ class IslandService:
     def context(self, player: UUID) -> tuple[Context, IslandState]:
         ctx = self.shifts.context(player)
         state = ctx.profile.island
-        if state is None:
-            now = ctx.world_row.last_seen_at
-            world = ctx.saved.progress.world
-            state = initialize(world, ctx.profile, now)
-            refresh(ctx.profile, world, state, now)
-            self.shifts.persist_world(ctx)
+        assert state is not None
         return ctx, state
 
     def receipt(
@@ -220,6 +218,22 @@ class IslandService:
             state, ctx.profile, ctx.saved.progress.world, ctx.world_row.last_seen_at
         )
         stage = stage_for(stats)
+        index = next(i for i, step in enumerate(STAGES) if step[0] == stage)
+        goal = STAGES[index + 1] if index + 1 < len(STAGES) else None
+
+        def shift_moves(building: BuildingState) -> int | None:
+            shift = PLANS[building.buildingType].shift
+            if not shift:
+                return None
+            bonus = (
+                forest_bonus(ctx.saved.progress.world, building)
+                if shift == "sawmill"
+                else 0
+            )
+            return self.shifts.shift_moves(
+                ctx.profile, shift, building.workers, bonus
+            ).total
+
         assert ctx.saved.serverSavedAt is not None
         return SettlementView(
             serverSavedAt=int(ctx.saved.serverSavedAt),
@@ -229,14 +243,9 @@ class IslandService:
             freeWorkers=max(0, self.free_workers(state)),
             waterSupply=water(state),
             stage=stage,
-            nextPopulation=next(
-                (
-                    threshold
-                    for _, threshold, _, _ in STAGES
-                    if threshold > stats.population
-                ),
-                None,
-            ),
+            nextPopulation=goal[1] if goal else None,
+            nextHappiness=goal[2] if goal and goal[2] else None,
+            nextPollution=goal[3] if goal and goal[3] < 100 else None,
             buildings=[
                 BuildingView(
                     **b.model_dump(),
@@ -245,6 +254,7 @@ class IslandService:
                     maxWorkers=PLANS[b.buildingType].jobs,
                     housing=PLANS[b.buildingType].homes,
                     shiftId=PLANS[b.buildingType].shift,
+                    shiftMoves=shift_moves(b),
                 )
                 for key, b in state.buildings.items()
             ],

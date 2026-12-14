@@ -7,6 +7,7 @@ from uuid import UUID, uuid4
 import httpx
 import pytest
 from fastapi.testclient import TestClient
+from shift_setup import unlock_shift
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 from test_match3_engine import winning_setup
@@ -94,12 +95,15 @@ def patch_profile(params: dict[str, str], update: Callable[[Profile], None]) -> 
 
 def assign_workers(count: int) -> Callable[[Profile], None]:
     def apply(profile: Profile) -> None:
-        profile.workers["sawmill"] = count
+        assert profile.island
+        for building in profile.island.buildings.values():
+            if building.buildingType == "lumbermill":
+                building.workers = count
 
     return apply
 
 
-def test_match3_routes_are_public(client: TestClient) -> None:
+def test_new_island_shifts_and_api_security(client: TestClient) -> None:
     assert client.get(PREFIX + "/state").status_code == 404
     client.post("/game/session", json={})
     state = client.get(PREFIX + "/state").json()
@@ -113,15 +117,24 @@ def test_match3_routes_are_public(client: TestClient) -> None:
     assert set(shifts) == {"sawmill", "farm", "quarry", "mine", "dig"}
     assert [
         shifts[s]["moves"] for s in ("sawmill", "farm", "quarry", "mine", "dig")
-    ] == [24, 22, 22, 17, 20]
+    ] == [24, 22, 0, 0, 20]
     assert {s: shift["moveBreakdown"] for s, shift in shifts.items()} == {
         "sawmill": {"base": 20, "forest": 2, "happiness": 2},
         "farm": {"base": 20, "forest": 0, "happiness": 2},
-        "quarry": {"base": 20, "forest": 0, "happiness": 2},
-        "mine": {"base": 15, "forest": 0, "happiness": 2},
+        "quarry": {"base": 0, "forest": 0, "happiness": 0},
+        "mine": {"base": 0, "forest": 0, "happiness": 0},
         "dig": {"base": 20, "forest": 0, "happiness": 0},
     }
-    assert all(shift["available"] for shift in shifts.values())
+    assert {s for s, shift in shifts.items() if shift["available"]} == {
+        "sawmill",
+        "farm",
+    }
+    assert state["islandMetrics"]["population"] == 8
+    for kind in ("mine", "quarry"):
+        assert shifts[kind]["reasons"][0]["code"] == "building_required"
+    assert shifts["dig"]["reasons"][0]["code"] == "archaeologist_required"
+    assert client.get("/game/settlement/state").status_code == 200
+    assert client.get(PREFIX + "/state").json()["shifts"] == state["shifts"]
     assert state["activeRun"] is None and state["lastResult"] is None
     paths = client.get("/openapi.json").json()["paths"]
     operations = [
@@ -131,8 +144,52 @@ def test_match3_routes_are_public(client: TestClient) -> None:
         for operation in methods.values()
     ]
     assert len(operations) == 11
-    assert all(not operation.get("security") for operation in operations)
+    assert [op for op in operations if not op.get("security")] == [
+        paths[PREFIX + "/questions"]["get"]
+    ]
     assert client.get("/me").status_code == 401
+
+
+@pytest.mark.parametrize("shift", ["mine", "quarry", "dig"])
+def test_cannot_skip_unlock_by_starting_before_opening_settlement(
+    client: TestClient, shift: ShiftId
+) -> None:
+    assert client.post("/game/session", json={}).status_code == 200
+    reason = "archaeologist_required" if shift == "dig" else "building_required"
+    run = client.post(PREFIX + "/runs", json={"shiftId": shift})
+    assert run.status_code == 409 and run.json()["code"] == reason
+    result = client.post(
+        PREFIX + "/results",
+        json={
+            "runId": uuid4().hex,
+            "shiftId": shift,
+            "movesLeft": 0,
+            "chargesLeft": 0,
+            "collected": 0,
+        },
+    )
+    assert result.status_code == 409 and result.json()["code"] == reason
+    state = client.get(PREFIX + "/state").json()
+    assert state["lastResult"] is None and state["activeRun"] is None
+
+
+def test_old_profile_keeps_stock_without_phantom_workers(client: TestClient) -> None:
+    params = player(client)
+
+    def old_data(p: Profile) -> None:
+        p.island = None
+        p.workers.update({"mine": 1, "quarry": 2})
+        p.stock.wood = 73
+
+    patch_profile(params, old_data)
+    current = client.get(PREFIX + "/state", params=params).json()
+    assert current["warehouse"]["wood"]["amount"] == 73
+    assert {s["shiftId"] for s in current["shifts"] if s["available"]} == {
+        "sawmill",
+        "farm",
+    }
+    again = client.get(PREFIX + "/state", params=params).json()
+    assert current["shifts"] == again["shifts"]
 
 
 @pytest.mark.parametrize("shift", ["sawmill", "farm", "quarry", "mine", "dig"])
@@ -140,6 +197,7 @@ def test_each_shift_starts_with_correct_board_and_rules(
     client: TestClient, shift: ShiftId
 ) -> None:
     params = player(client)
+    unlock_shift(client, params, shift)
     run = start(client, params, shift)
     assert len(run["board"]) == 8
     assert all(len(row) == 8 for row in run["board"])
@@ -309,7 +367,7 @@ def test_unavailable_workers_energy_and_concept_move_formula(
     client: TestClient,
 ) -> None:
     params = player(client)
-    patch_profile(params, lambda p: p.workers.update({"sawmill": 0}))
+    patch_profile(params, assign_workers(0))
     state = client.get(PREFIX + "/state", params=params).json()
     sawmill = next(shift for shift in state["shifts"] if shift["shiftId"] == "sawmill")
     assert not sawmill["available"] and sawmill["reasons"][0]["code"] == "no_workers"
@@ -322,12 +380,34 @@ def test_unavailable_workers_energy_and_concept_move_formula(
         == 409
     )
 
+    # Ещё четыре работника на ферме и каменоломне дают дефицит энергии.
+    unlock_shift(client, params, "quarry")
+
     def configure(p: Profile) -> None:
-        p.workers["sawmill"] = 1
-        p.happinessMoves = p.forestMoves = 0
-        p.energy["sawmill"] = False
+        assert p.island
+        for b in p.island.buildings.values():
+            if b.buildingType == "farm":
+                b.workers = 3
+            if b.buildingType == "quarry":
+                b.workers = 2
 
     patch_profile(params, configure)
+    saved = client.get("/game/progress", params=params).json()
+    for cell in json.loads(saved["data"])["progress"]["world"]["cells"]:
+        if cell["type"] == "forest":
+            response = client.post(
+                "/game/actions",
+                params=params,
+                json={
+                    "expectedServerSavedAt": saved["serverSavedAt"],
+                    "action": {
+                        "type": "chopForest",
+                        "position": {"q": cell["q"], "r": cell["r"]},
+                    },
+                },
+            )
+            assert response.status_code == 200
+            saved = response.json()
     for workers, expected in [(1, 15), (2, 20), (3, 25)]:
         patch_profile(params, assign_workers(workers))
         state = client.get(PREFIX + "/state", params=params).json()
@@ -507,6 +587,7 @@ def test_dig_resume_keeps_payment_and_finding_opens_exact_selected_target(
     client: TestClient,
 ) -> None:
     params = player(client)
+    unlock_shift(client, params, "dig")
     original = client.get("/game/progress", params=params).json()
     first = original["fogPreview"][0]
     target = {"q": first["q"], "r": first["r"]}
@@ -597,6 +678,7 @@ def test_dig_expiry_saves_depth_and_invalid_target_is_rejected(
     client: TestClient,
 ) -> None:
     params = player(client)
+    unlock_shift(client, params, "dig")
     for target in [{"q": 0, "r": 0}, {"q": 100, "r": 0}]:
         assert (
             client.post(
@@ -702,6 +784,7 @@ def test_client_cannot_submit_board_reward_or_negative_coordinates(
 
 def test_general_snapshot_cannot_erase_active_excavation(client: TestClient) -> None:
     params = player(client)
+    unlock_shift(client, params, "dig")
     run = start(client, params, "dig")
     original = client.get("/game/progress", params=params).json()
     saved = decode_save(original["data"])
@@ -724,6 +807,7 @@ def test_legacy_dig_load_normalizes_stones_and_can_play_mixed_match(
     client: TestClient,
 ) -> None:
     params = player(client)
+    unlock_shift(client, params, "dig")
     run = start(client, params, "dig")
     with Session(get_engine()) as db:
         row = db.get(Match3RunRow, UUID(run["runId"]))
@@ -784,6 +868,7 @@ def test_legacy_idempotency_response_normalizes_all_board_frames(
     client: TestClient, operation: str
 ) -> None:
     params = player(client)
+    unlock_shift(client, params, "dig")
     key = "legacy-response"
     run = start(client, params, "dig", key=key if operation == "start" else None)
     url = PREFIX + "/runs"
@@ -872,6 +957,7 @@ def test_shift_answer_credits_stock_once(
     credited: int,
 ) -> None:
     params = player(client)
+    unlock_shift(client, params, shift)
     run_id = uuid4()
     endpoint = f"{PREFIX}/results/{run_id}/question"
     resource: ResourceId = "food" if shift == "dig" else "wood"
@@ -935,6 +1021,7 @@ def test_client_dig_preserves_depth_and_opens_random_allowed_cell(
     client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     params = player(client)
+    unlock_shift(client, params, "dig")
     endpoint = PREFIX + "/results"
     initial = decode_save(client.get("/game/progress", params=params).json()["data"])
     known = {cell.key for cell in initial.progress.world.cells}
@@ -1093,6 +1180,7 @@ def test_client_pause_dig_saves_depth_without_revealing_a_cell(
     client: TestClient,
 ) -> None:
     params = player(client)
+    unlock_shift(client, params, "dig")
     before = decode_save(client.get("/game/progress", params=params).json()["data"])
     payload = {
         "runId": uuid4().hex,

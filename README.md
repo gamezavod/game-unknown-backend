@@ -161,21 +161,22 @@ Schedule deletion of expired/revoked sessions and expired login buckets in
 production; no background scheduler is included. Back up PostgreSQL and provide
 monitoring, TLS termination and secret management before public deployment.
 
-## World generation and progress
+## Вход в игру через GameZavod
 
-Public guest world generation and versioned PostgreSQL saves are available under
-`/game/session`, `/game/progress` and `/game/actions`. They reuse the existing
-SQLAlchemy and Alembic architecture. Apply migrations through `003_guest_worlds`
-before starting. Game routes temporarily require no JWT: `/game/session` returns
-a `playerId` and remembers it in a cookie; `?player_id=<UUID>` selects a world
-explicitly. Existing `/auth/*` and `/me` behavior is unchanged.
-No dependencies or frontend files were changed. The API contract, generation
-assumptions, save format and client integration boundaries are documented in
-[docs/world-and-saves.md](docs/world-and-saves.md).
+Для публикации используйте `GAME_AUTH_MODE=gamezavod` (значение по умолчанию).
+Примените `uv run alembic upgrade head` до запуска API. В Docker Compose это
+делает сервис `migrate`. Обновите клиент и API вместе. Прокси должен передавать
+`/ostrov/game/*` в `/game/*` с заголовком `Authorization` и скрывать его в логах.
+Серверу нужен доступ к `https://gamezavod.com/api/auth/me` по HTTPS.
+
+Игровой клиент использует вход на сайте. При открытии `POST /game/session`
+с телом `{}` создаёт или возвращает остров подтверждённого аккаунта.
+Для локального демо с отдельной БД укажите `GAME_AUTH_MODE=guest` в локальном
+`.env` и перезапустите API. [Контракт сохранений](docs/world-and-saves.md).
 
 ## Match-3 shifts
 
-The six public endpoints under `/game/match3` manage server-owned 8×8 boards,
+The endpoints under `/game/match3` manage server-owned 8×8 boards,
 resource goals, cascades, hints, lightning and excavation progress. Apply migration
 `004_match3`. Inventory, active runs and retry receipts are persisted together
 with world updates. Existing prototype defaults are preserved; no new dependencies

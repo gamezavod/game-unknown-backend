@@ -175,8 +175,8 @@ class Profile(Model):
     limits: Resources
     workers: dict[ShiftId, Natural]
     energy: dict[ShiftId, bool]
-    happinessMoves: Natural = 2
-    forestMoves: Natural = 2
+    happinessMoves: Natural = 0
+    forestMoves: Natural = 0
     lastResult: Result | None = None
 
 
@@ -296,10 +296,11 @@ class MoveBreakdown(Model):
     base: Natural
     forest: Natural = 0
     happiness: Natural = 0
+    agronomist: Natural = Field(default=0, exclude_if=lambda value: value == 0)
 
     @property
     def total(self) -> int:
-        return self.base + self.forest + self.happiness
+        return self.base + self.forest + self.happiness + self.agronomist
 
 
 class ShiftView(Model):
